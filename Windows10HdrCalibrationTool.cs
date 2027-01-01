@@ -14,8 +14,36 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyTitle("Windows 10 HDR Calibration Tool")]
+[assembly: System.Reflection.AssemblyProduct("Windows 10 HDR Calibration Tool")]
+[assembly: System.Reflection.AssemblyCopyright("Copyright (c) 2027 chris151089, MIT License")]
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+
 [StructLayout(LayoutKind.Sequential)]
 struct Luid { public uint Low; public int High; }
+
+// Oberflaechensprache: wie Windows, per Knopf umschaltbar.
+static class Lang
+{
+    public const string Key = "Software\\Windows10HdrCalibrationTool";
+    public static bool German = true;
+    public static CultureInfo Culture { get { return CultureInfo.GetCultureInfo(German ? "de-DE" : "en-US"); } }
+    public static string T(string german, string english) { return German ? german : english; }
+
+    public static void Load()
+    {
+        using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Key))
+        {
+            string v = k == null ? null : k.GetValue("Sprache") as string;
+            German = (v ?? CultureInfo.CurrentUICulture.TwoLetterISOLanguageName) == "de";
+        }
+    }
+    public static void Toggle()
+    {
+        German = !German;
+        using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Key)) k.SetValue("Sprache", German ? "de" : "en");
+    }
+}
 
 static class Com
 {
@@ -26,7 +54,7 @@ static class Com
     }
     public static void Check(int hr, string what)
     {
-        if (hr < 0) throw new Exception(what + " ist fehlgeschlagen (0x" + hr.ToString("X8") + ").");
+        if (hr < 0) throw new Exception(what + Lang.T(" ist fehlgeschlagen (0x", " failed (0x") + hr.ToString("X8") + ").");
     }
     public static void Release(ref IntPtr p)
     {
@@ -123,7 +151,7 @@ class DisplayInfo
         int[] q = { unchecked((int)0xFFFFFFEE), 28, (int)TargetAdapter.Low, TargetAdapter.High, (int)TargetId,
                     (int)Math.Round(nits * 12.5), 1 };
         int err = SetDeviceInfo(q);
-        if (err != 0) throw new Exception("Die Desktop-Helligkeit konnte nicht gesetzt werden (Fehler " + err + ").");
+        if (err != 0) throw new Exception(Lang.T("Die Desktop-Helligkeit konnte nicht gesetzt werden (Fehler ", "Could not set the desktop brightness (error ") + err + ").");
     }
 
     // Gemeldete Werte: 8 Farbkoordinaten, Min, Max, Vollbild.
@@ -485,7 +513,7 @@ static class ProfileStore
     {
         string key = MonitorKey(d);
         if (key == null || !WcsSetUsePerUserProfiles(key, ClassMonitor, on))
-            throw new Exception("Benutzerdefinierte Farbprofile konnten für diesen Bildschirm nicht umgeschaltet werden.");
+            throw new Exception(Lang.T("Benutzerdefinierte Farbprofile konnten für diesen Bildschirm nicht umgeschaltet werden.", "Could not switch per-user color profiles for this display."));
     }
 
     // Werte ohne Kalibrierung: aus dem aktiven eigenen Profil, sonst die aktuellen.
@@ -533,7 +561,7 @@ static class ProfileStore
         DisplayInfo now = WaitFor(d.Device, o[9], o[10]);
         Remove(d, neutral);
         if (!Matches(now, o[9], o[10]))
-            throw new Exception("Das Profil ist entfernt, aber Windows meldet noch die alten Werte. Bitte den PC neu starten.");
+            throw new Exception(Lang.T("Das Profil ist entfernt, aber Windows meldet noch die alten Werte. Bitte den PC neu starten.", "The profile has been removed, but Windows still reports the old values. Please restart the PC."));
         return now;
     }
 
@@ -553,7 +581,7 @@ static class ProfileStore
 
     public static string InstallFile(DisplayInfo d, string name, byte[] content)
     {
-        if (!d.HasPath) throw new Exception("Der Bildschirm wurde in der Windows-Anzeigekonfiguration nicht gefunden.");
+        if (!d.HasPath) throw new Exception(Lang.T("Der Bildschirm wurde in der Windows-Anzeigekonfiguration nicht gefunden.", "The display was not found in the Windows display configuration."));
         string old = Active(d);
         string dir = Path.Combine(Path.GetTempPath(), "hdrkal-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -562,14 +590,14 @@ static class ProfileStore
         {
             File.WriteAllBytes(file, content);
             if (!InstallColorProfileW(null, file))
-                throw new Exception("Das Farbprofil konnte nicht installiert werden: " + new System.ComponentModel.Win32Exception().Message);
+                throw new Exception(Lang.T("Das Farbprofil konnte nicht installiert werden: ", "Could not install the color profile: ") + new System.ComponentModel.Win32Exception().Message);
         }
         finally { Directory.Delete(dir, true); }
         try
         {
             if (!UsesUserScope(d)) SetUserScope(d, true);
-            Com.Check(ColorProfileAddDisplayAssociation(CurrentUser, name, d.Adapter, d.SourceId, true, true), "Zuordnen des Profils");
-            Com.Check(ColorProfileSetDisplayDefaultAssociation(CurrentUser, name, Icc, ExtendedMode, d.Adapter, d.SourceId), "Aktivieren des Profils");
+            Com.Check(ColorProfileAddDisplayAssociation(CurrentUser, name, d.Adapter, d.SourceId, true, true), Lang.T("Zuordnen des Profils", "Assigning the profile"));
+            Com.Check(ColorProfileSetDisplayDefaultAssociation(CurrentUser, name, Icc, ExtendedMode, d.Adapter, d.SourceId), Lang.T("Aktivieren des Profils", "Activating the profile"));
         }
         catch
         {
@@ -583,7 +611,7 @@ static class ProfileStore
 
     static void Remove(DisplayInfo d, string name)
     {
-        Com.Check(ColorProfileRemoveDisplayAssociation(CurrentUser, name, d.Adapter, d.SourceId, true), "Entfernen des Profils");
+        Com.Check(ColorProfileRemoveDisplayAssociation(CurrentUser, name, d.Adapter, d.SourceId, true), Lang.T("Entfernen des Profils", "Removing the profile"));
         UninstallColorProfileW(null, name, true);
     }
 
@@ -720,20 +748,20 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
             int[] sd = { w, h, Fp16, 0, 1, 0, 0x20, 2, 0, 4, 0, 0 };
             int hr = Com.Fn<SwapFn>(factory, 15)(factory, dev, hwnd, sd, IntPtr.Zero, IntPtr.Zero, out swap);
             Com.Release(ref factory);
-            Com.Check(hr, "Erstellen der HDR-Ausgabe");
+            Com.Check(hr, Lang.T("Erstellen der HDR-Ausgabe", "Creating the HDR output"));
             Guid idSwap3 = new Guid("94d99bdb-f1f8-4ab0-b236-7da0170edab1");
             IntPtr s3;
             Com.Check(Marshal.QueryInterface(swap, ref idSwap3, out s3), "IDXGISwapChain3");
             hr = Com.Fn<IntFn>(s3, 38)(s3, 1); // RGB_FULL_G10_NONE_P709 (scRGB)
             Com.Release(ref s3);
-            Com.Check(hr, "Setzen des scRGB-Farbraums");
+            Com.Check(hr, Lang.T("Setzen des scRGB-Farbraums", "Setting the scRGB color space"));
             Com.Check(Com.Fn<GetBuf>(swap, 9)(swap, 0, ref idTex, out target), "GetBuffer");
         }
         else target = Texture(Fp16, 0x20, 0, 0);
-        Com.Check(Com.Fn<CreateView>(dev, 9)(dev, target, IntPtr.Zero, out rtv), "Renderziel");
+        Com.Check(Com.Fn<CreateView>(dev, 9)(dev, target, IntPtr.Zero, out rtv), Lang.T("Renderziel", "Render target"));
         uiTex = Texture(Bgra8, 8, 0, 0);
-        Com.Check(Com.Fn<CreateView>(dev, 7)(dev, uiTex, IntPtr.Zero, out uiSrv), "Textur");
-        Com.Check(Com.Fn<CreateRes>(dev, 3)(dev, new int[] { 48, 0, 4, 0, 0, 0 }, IntPtr.Zero, out cb), "Konstantenpuffer");
+        Com.Check(Com.Fn<CreateView>(dev, 7)(dev, uiTex, IntPtr.Zero, out uiSrv), Lang.T("Textur", "Texture"));
+        Com.Check(Com.Fn<CreateRes>(dev, 3)(dev, new int[] { 48, 0, 4, 0, 0, 0 }, IntPtr.Zero, out cb), Lang.T("Konstantenpuffer", "Constant buffer"));
         vs = Shader("vs", "vs_5_0", 12);
         ps = Shader("ps", "ps_5_0", 15);
     }
@@ -741,7 +769,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
     IntPtr Texture(int format, int bind, int usage, int cpu)
     {
         IntPtr t;
-        Com.Check(Com.Fn<CreateRes>(dev, 5)(dev, new int[] { w, h, 1, 1, format, 1, 0, usage, bind, cpu, 0 }, IntPtr.Zero, out t), "Textur");
+        Com.Check(Com.Fn<CreateRes>(dev, 5)(dev, new int[] { w, h, 1, 1, format, 1, 0, usage, bind, cpu, 0 }, IntPtr.Zero, out t), Lang.T("Textur", "Texture"));
         return t;
     }
 
@@ -781,7 +809,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
         Com.Fn<SetArr>(ctx, 16)(ctx, 0, 1, ref cb);
         Com.Fn<SetArr>(ctx, 8)(ctx, 0, 1, ref uiSrv);
         Com.Fn<DrawFn>(ctx, 13)(ctx, 3, 0);
-        if (swap != IntPtr.Zero) Com.Check(Com.Fn<PresentFn>(swap, 8)(swap, 1, 0), "Anzeigen des Bildes");
+        if (swap != IntPtr.Zero) Com.Check(Com.Fn<PresentFn>(swap, 8)(swap, 1, 0), Lang.T("Anzeigen des Bildes", "Presenting the picture"));
     }
 
     // Liest das gerenderte Bild in nits zurueck (RGB je Pixel).
@@ -958,7 +986,7 @@ class Wizard
             Value = CodeMin(Current) + (int)Math.Round((p.X - track.X) / (double)track.Width * (CodeMax(Current) - CodeMin(Current)));
     }
 
-    static string Nits(double v) { return v.ToString(v < 10 ? "0.####" : "0", CultureInfo.GetCultureInfo("de-DE")) + " nits"; }
+    static string Nits(double v) { return v.ToString(v < 10 ? "0.####" : "0", Lang.Culture) + " nits"; }
 
     public void Draw(Graphics g)
     {
@@ -1008,13 +1036,13 @@ class Wizard
 
     void SaveReference()
     {
-        const string name = "HDR-Referenzfarben.png";
+        string name = Lang.T("HDR-Referenzfarben.png", "HDR-Reference-Colors.png");
         try
         {
             SaveChart(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), name));
-            notice = "Gespeichert im Ordner „Bilder“ als " + name + ". Aufs Handy schicken, im Vollbild öffnen und neben den Bildschirm halten.";
+            notice = Lang.T("Gespeichert im Ordner „Bilder“ als ", "Saved to your Pictures folder as ") + name + Lang.T(". Aufs Handy schicken, im Vollbild öffnen und neben den Bildschirm halten.", ". Send it to your phone, open it full screen and hold it next to the display.");
         }
-        catch (Exception ex) { notice = "Speichern fehlgeschlagen: " + ex.Message; }
+        catch (Exception ex) { notice = Lang.T("Speichern fehlgeschlagen: ", "Saving failed: ") + ex.Message; }
         Dirty = true;
     }
 
@@ -1035,10 +1063,10 @@ class Wizard
             {
                 g.FillRectangle(back, x, top, w, h);
                 g.FillRectangle(bar, x, top, w, 44 * u);
-                g.DrawString(dark ? "Dunkles Fenster" : "Helles Fenster", text, ink, x + 16 * u, top + 9 * u);
-                g.DrawString(dark ? "Texte sollen gut lesbar sein" : "Weiß soll nicht blenden", head, ink, x + 28 * u, top + 66 * u);
-                g.DrawString("So hell erscheinen normale Programme, Webseiten und Dokumente, während HDR eingeschaltet ist. " +
-                    "Vergleiche das Weiß mit einem Blatt Papier, das neben dem Bildschirm liegt: Beides sollte ähnlich hell wirken.",
+                g.DrawString(dark ? Lang.T("Dunkles Fenster", "Dark window") : Lang.T("Helles Fenster", "Light window"), text, ink, x + 16 * u, top + 9 * u);
+                g.DrawString(dark ? Lang.T("Texte sollen gut lesbar sein", "Text should be easy to read") : Lang.T("Weiß soll nicht blenden", "White should not glare"), head, ink, x + 28 * u, top + 66 * u);
+                g.DrawString(Lang.T("So hell erscheinen normale Programme, Webseiten und Dokumente, während HDR eingeschaltet ist. ", "This is how bright normal apps, web pages and documents look while HDR is on. ") +
+                    Lang.T("Vergleiche das Weiß mit einem Blatt Papier, das neben dem Bildschirm liegt: Beides sollte ähnlich hell wirken.", "Compare the white with a sheet of paper next to the display: both should look about equally bright."),
                     text, ink, new RectangleF(x + 28 * u, top + 112 * u, w - 56 * u, 110 * u));
             }
             // Kleine Landschaft als Bildbeispiel
@@ -1071,37 +1099,37 @@ class Wizard
         string title, hint, val = Nits(Level);
         if (Current == Page.Black)
         {
-            title = "1/6  Schwarzwert";
-            hint = "Raum abdunkeln. Regler nach rechts ziehen, bis das Schachbrett gerade sichtbar wird, dann einen Schritt zurück.";
+            title = Lang.T("1/6  Schwarzwert", "1/6  Black level");
+            hint = Lang.T("Raum abdunkeln. Regler nach rechts ziehen, bis das Schachbrett gerade sichtbar wird, dann einen Schritt zurück.", "Darken the room. Move the slider right until the checkerboard just becomes visible, then go back one step.");
         }
         else if (Current == Page.Peak)
         {
-            title = "2/6  Spitzenhelligkeit (kleine Fläche)";
-            hint = "Regler nach rechts ziehen, bis das Schachbrett gerade im hellen Rechteck verschwindet.";
+            title = Lang.T("2/6  Spitzenhelligkeit (kleine Fläche)", "2/6  Peak brightness (small area)");
+            hint = Lang.T("Regler nach rechts ziehen, bis das Schachbrett gerade im hellen Rechteck verschwindet.", "Move the slider right until the checkerboard just disappears into the bright rectangle.");
         }
         else if (Current == Page.Full)
         {
-            title = "3/6  Helligkeit im Vollbild";
-            hint = "Wieder nach rechts ziehen, bis das Muster gerade verschwindet. Das Bild ist sehr hell – nicht unnötig lange stehen lassen.";
+            title = Lang.T("3/6  Helligkeit im Vollbild", "3/6  Full-screen brightness");
+            hint = Lang.T("Wieder nach rechts ziehen, bis das Muster gerade verschwindet. Das Bild ist sehr hell – nicht unnötig lange stehen lassen.", "Again, move right until the pattern just disappears. The picture is very bright, so don't leave it on longer than needed.");
         }
         else if (Current == Page.Desktop)
         {
-            title = "5/6  Desktop-Helligkeit";
-            hint = "Ziehen, bis Weiß angenehm hell ist, ohne zu blenden. Gilt für normale Programme, nicht für HDR-Spiele.";
+            title = Lang.T("5/6  Desktop-Helligkeit", "5/6  Desktop brightness");
+            hint = Lang.T("Ziehen, bis Weiß angenehm hell ist, ohne zu blenden. Gilt für normale Programme, nicht für HDR-Spiele.", "Adjust until white is comfortably bright without glare. Applies to normal apps, not to HDR games.");
             val = DesktopPercent + " %  (" + Nits(DesktopNits) + ")";
         }
         else if (Current == Page.Gamma)
         {
-            title = "6/6  Desktop-Gamma (optional)";
-            hint = "Je Reihe: oben Windows-Standard, unten deine Einstellung. Standard 2,2, heller Raum 2,0, dunkler Raum 2,4. " +
-                   "Wirkt auch in HDR-Spielen und HDR-Filmen.";
-            val = Gamma ? (GammaCode / 100.0).ToString("0.00", CultureInfo.GetCultureInfo("de-DE")) : "Aus";
+            title = Lang.T("6/6  Desktop-Gamma (optional)", "6/6  Desktop gamma (optional)");
+            hint = Lang.T("Je Reihe: oben Windows-Standard, unten deine Einstellung. Standard 2,2, heller Raum 2,0, dunkler Raum 2,4. ", "In each row: Windows default on top, your setting below. Default 2.2, bright room 2.0, dark room 2.4. ") +
+                   Lang.T("Wirkt auch in HDR-Spielen und HDR-Filmen.", "Also affects HDR games and HDR movies.");
+            val = Gamma ? (GammaCode / 100.0).ToString("0.00", Lang.Culture) : Lang.T("Aus", "Off");
         }
         else
         {
-            title = "4/6  Farbsättigung (optional)";
-            hint = notice ?? "Referenzbild auf dem Handy daneben halten (Farbmodus „Natürlich“, True Tone/Nachtmodus aus, Weiß gleich hell). " +
-                   "Ziehen, bis Hauttöne und Farben gleich kräftig sind. Ohne Referenz: 100 %.";
+            title = Lang.T("4/6  Farbsättigung (optional)", "4/6  Color saturation (optional)");
+            hint = notice ?? Lang.T("Referenzbild auf dem Handy daneben halten (Farbmodus „Natürlich“, True Tone/Nachtmodus aus, Weiß gleich hell). ", "Hold the reference picture next to it on a phone (natural colors, True Tone/night mode off, equally bright white). ") +
+                   Lang.T("Ziehen, bis Hauttöne und Farben gleich kräftig sind. Ohne Referenz: 100 %.", "Adjust until skin tones and colors look equally strong. Without a reference: 100 %.");
             val = SatPercent + " %";
         }
         using (var right = new StringFormat { Alignment = StringAlignment.Far })
@@ -1121,19 +1149,19 @@ class Wizard
             g.FillEllipse(b, track.X + track.Width * t - r, track.Y + track.Height / 2f - r, 2 * r, 2 * r);
         }
         int by = panel.Bottom - (int)(64 * u);
-        AddButton(g, u, txt, "Zurück", x, by, 150, false, Back);
-        AddButton(g, u, txt, "Weiter", x + iw - (int)(150 * u), by, 150, true, Next);
+        AddButton(g, u, txt, Lang.T("Zurück", "Back"), x, by, 150, false, Back);
+        AddButton(g, u, txt, Lang.T("Weiter", "Next"), x + iw - (int)(150 * u), by, 150, true, Next);
         if (Current == Page.Color)
         {
-            AddButton(g, u, txt, "Referenzbild speichern", x + iw / 2 - (int)(290 * u), by, 280, false, SaveReference);
-            AddButton(g, u, txt, ShowOriginal ? "100 % ausblenden" : "100 % einblenden", x + iw / 2 + (int)(10 * u), by, 280, false,
+            AddButton(g, u, txt, Lang.T("Referenzbild speichern", "Save reference picture"), x + iw / 2 - (int)(290 * u), by, 280, false, SaveReference);
+            AddButton(g, u, txt, ShowOriginal ? Lang.T("100 % ausblenden", "Hide 100 %") : Lang.T("100 % einblenden", "Show 100 %"), x + iw / 2 + (int)(10 * u), by, 280, false,
                       delegate { ShowOriginal = !ShowOriginal; Dirty = true; });
         }
         else if (Current == Page.Gamma)
-            AddButton(g, u, txt, Gamma ? "Gamma-Korrektur ausschalten" : "Gamma-Korrektur einschalten",
+            AddButton(g, u, txt, Gamma ? Lang.T("Gamma-Korrektur ausschalten", "Turn off gamma correction") : Lang.T("Gamma-Korrektur einschalten", "Turn on gamma correction"),
                       x + iw / 2 - (int)(170 * u), by, 340, false, ToggleGamma);
         else using (var c = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-            g.DrawString("← → fein   ·   Umschalt grob   ·   Esc beendet", txt, Brushes.Gray,
+            g.DrawString(Lang.T("← → fein   ·   Umschalt grob   ·   Esc beendet", "← → fine   ·   Shift coarse   ·   Esc quits"), txt, Brushes.Gray,
                 new RectangleF(x, by, iw, 42 * u), c);
     }
 
@@ -1141,33 +1169,33 @@ class Wizard
     {
         int x = (int)(W / 2 - 500 * u), y = (int)(190 * u), w = (int)(1000 * u);
         string title, body;
-        string reported = "Spitze " + Nits(Display.Max) + "   ·   Vollbild " + Nits(Display.FullFrame) + "   ·   Schwarz " + Nits(Display.Min);
+        string reported = Lang.T("Spitze ", "Peak ") + Nits(Display.Max) + Lang.T("   ·   Vollbild ", "   ·   Full screen ") + Nits(Display.FullFrame) + Lang.T("   ·   Schwarz ", "   ·   Black ") + Nits(Display.Min);
         if (Current == Page.Intro)
         {
             title = "Windows 10 HDR Calibration Tool";
-            body = "Bildschirm: " + Display.Name + "\n" +
-                   "Windows meldet Spielen zurzeit:\n" + reported + "\n\n" +
+            body = Lang.T("Bildschirm: ", "Display: ") + Display.Name + "\n" +
+                   Lang.T("Windows meldet Spielen zurzeit:\n", "Windows currently reports to games:\n") + reported + "\n\n" +
                    (OldGammaWhite > 0 && Math.Abs(StartNits - OldGammaWhite) > 1
-                       ? "Die Desktop-Helligkeit wurde seit der Gamma-Korrektur geändert. Bitte „Nur Desktop“ wählen und neu speichern.\n\n" : "") +
-                   "Sechs kurze Schritte passen HDR-Spiele und Desktop an den Bildschirm an. Das Ergebnis wird als HDR-Farbprofil gespeichert.\n\n" +
-                   "Vorher:\n" +
-                   "•  Gleichen Bildmodus wie beim Spielen einstellen.\n" +
-                   "•  Dynamisches Tone-Mapping am TV/Monitor ausschalten; falls vorhanden, HGiG wählen.\n" +
-                   "•  RTX HDR, Auto-HDR-Filter und Nachtmodus ausschalten.";
+                       ? Lang.T("Die Desktop-Helligkeit wurde seit der Gamma-Korrektur geändert. Bitte „Nur Desktop“ wählen und neu speichern.\n\n", "The desktop brightness has changed since the gamma correction was saved. Please choose “Desktop only” and save again.\n\n") : "") +
+                   Lang.T("Sechs kurze Schritte passen HDR-Spiele und Desktop an den Bildschirm an. Das Ergebnis wird als HDR-Farbprofil gespeichert.\n\n", "Six short steps adapt HDR games and the desktop to your display. The result is saved as an HDR color profile.\n\n") +
+                   Lang.T("Vorher:\n", "Before you start:\n") +
+                   Lang.T("•  Gleichen Bildmodus wie beim Spielen einstellen.\n", "•  Use the same picture mode as for gaming.\n") +
+                   Lang.T("•  Dynamisches Tone-Mapping am TV/Monitor ausschalten; falls vorhanden, HGiG wählen.\n", "•  Turn off dynamic tone mapping on the TV/monitor; choose HGiG if available.\n") +
+                   Lang.T("•  RTX HDR, Auto-HDR-Filter und Nachtmodus ausschalten.", "•  Turn off RTX HDR, auto HDR filters and night mode.");
         }
         else if (Current == Page.Summary)
         {
-            title = "Zusammenfassung";
-            body = "Eingestellt:\n" +
-                   "Spitze " + Nits(Peak) + "   ·   Vollbild " + Nits(Full) + "   ·   Schwarz " + Nits(Black) + "   ·   Sättigung " + SatPercent + " %\n" +
-                   "Desktop " + DesktopPercent + " % (" + Nits(DesktopNits) + ")   ·   Gamma-Korrektur " + (Gamma ? (GammaCode / 100.0).ToString("0.00", CultureInfo.GetCultureInfo("de-DE")) : "aus") + "\n\n" +
-                   "Bisher von Windows gemeldet:\n" + reported + "\n\n" +
-                   "„Speichern“ installiert ein Farbprofil und aktiviert es für diesen Bildschirm. " +
-                   "Über dieses Programm lässt es sich jederzeit wieder entfernen.";
+            title = Lang.T("Zusammenfassung", "Summary");
+            body = Lang.T("Eingestellt:\n", "Your settings:\n") +
+                   Lang.T("Spitze ", "Peak ") + Nits(Peak) + Lang.T("   ·   Vollbild ", "   ·   Full screen ") + Nits(Full) + Lang.T("   ·   Schwarz ", "   ·   Black ") + Nits(Black) + Lang.T("   ·   Sättigung ", "   ·   Saturation ") + SatPercent + " %\n" +
+                   "Desktop " + DesktopPercent + " % (" + Nits(DesktopNits) + Lang.T(")   ·   Gamma-Korrektur ", ")   ·   Gamma correction ") + (Gamma ? (GammaCode / 100.0).ToString("0.00", Lang.Culture) : Lang.T("aus", "off")) + "\n\n" +
+                   Lang.T("Bisher von Windows gemeldet:\n", "Reported by Windows so far:\n") + reported + "\n\n" +
+                   Lang.T("„Speichern“ installiert ein Farbprofil und aktiviert es für diesen Bildschirm. ", "“Save” installs a color profile and activates it for this display. ") +
+                   Lang.T("Über dieses Programm lässt es sich jederzeit wieder entfernen.", "You can remove it at any time with this program.");
         }
         else
         {
-            title = ResultOk ? "Fertig" : "Hinweis";
+            title = ResultOk ? Lang.T("Fertig", "Done") : Lang.T("Hinweis", "Note");
             body = Result;
         }
         g.DrawString(title, big, Brushes.White, x, y);
@@ -1175,23 +1203,25 @@ class Wizard
         int by = (int)(820 * u), step = (int)(16 * u);
         if (Current == Page.Intro)
         {
-            int bx = x + AddButton(g, u, txt, "Starten", x, by, 170, true, Next) + step;
-            if (HasOwnProfile) bx += AddButton(g, u, txt, "Nur Desktop", bx, by, 170, false, delegate { Go(Page.Desktop); }) + step;
-            if (HasOwnProfile) bx += AddButton(g, u, txt, "Kalibrierung entfernen", bx, by, 270, false, RemoveProfile) + step;
-            if (HasOwnProfile && Gamma && !GammaWatcher.Running) bx += AddButton(g, u, txt, "Gamma-Automatik", bx, by, 220, false, StartAuto) + step;
-            if (MoreDisplays) bx += AddButton(g, u, txt, "Anderer Bildschirm", bx, by, 240, false, SwitchDisplay) + step;
-            AddButton(g, u, txt, "Beenden", bx, by, 150, false, Close);
+            // Zeigt die jeweils andere Sprache an.
+            AddButton(g, u, txt, Lang.T("English", "Deutsch"), x + w - (int)(130 * u), y + (int)(8 * u), 130, false, delegate { Lang.Toggle(); Dirty = true; });
+            int bx = x + AddButton(g, u, txt, Lang.T("Starten", "Start"), x, by, 170, true, Next) + step;
+            if (HasOwnProfile) bx += AddButton(g, u, txt, Lang.T("Nur Desktop", "Desktop only"), bx, by, 170, false, delegate { Go(Page.Desktop); }) + step;
+            if (HasOwnProfile) bx += AddButton(g, u, txt, Lang.T("Kalibrierung entfernen", "Remove calibration"), bx, by, 270, false, RemoveProfile) + step;
+            if (HasOwnProfile && Gamma && !GammaWatcher.Running) bx += AddButton(g, u, txt, Lang.T("Gamma-Automatik", "Auto gamma"), bx, by, 220, false, StartAuto) + step;
+            if (MoreDisplays) bx += AddButton(g, u, txt, Lang.T("Anderer Bildschirm", "Other display"), bx, by, 240, false, SwitchDisplay) + step;
+            AddButton(g, u, txt, Lang.T("Beenden", "Quit"), bx, by, 150, false, Close);
         }
         else if (Current == Page.Summary)
         {
-            int bx = x + AddButton(g, u, txt, "Speichern", x, by, 170, true, Save) + step;
-            bx += AddButton(g, u, txt, "Zurück", bx, by, 150, false, Back) + step;
-            AddButton(g, u, txt, "Verwerfen", bx, by, 160, false, Close);
+            int bx = x + AddButton(g, u, txt, Lang.T("Speichern", "Save"), x, by, 170, true, Save) + step;
+            bx += AddButton(g, u, txt, Lang.T("Zurück", "Back"), bx, by, 150, false, Back) + step;
+            AddButton(g, u, txt, Lang.T("Verwerfen", "Discard"), bx, by, 160, false, Close);
         }
         else
         {
-            int bx = x + AddButton(g, u, txt, "Schließen", x, by, 170, true, Close) + step;
-            if (OldGammaWhite > 0 && !GammaWatcher.Running) AddButton(g, u, txt, "Gamma-Automatik starten", bx, by, 300, false, StartAuto);
+            int bx = x + AddButton(g, u, txt, Lang.T("Schließen", "Close"), x, by, 170, true, Close) + step;
+            if (OldGammaWhite > 0 && !GammaWatcher.Running) AddButton(g, u, txt, Lang.T("Gamma-Automatik starten", "Start auto gamma"), bx, by, 300, false, StartAuto);
         }
     }
 
@@ -1257,9 +1287,9 @@ class MainForm : Form
             {
                 Process.Start(Application.ExecutablePath, GammaWatcher.Argument);
                 wiz.ResultOk = true;
-                wiz.Result = "Die Gamma-Automatik läuft jetzt als Symbol neben der Uhr, sobald dieses Fenster geschlossen ist.\n\n" +
-                    "Sie schaltet die Gamma-Korrektur ab, solange ein Spiel oder Film im Vollbild läuft. Ein Rechtsklick auf das Symbol zeigt " +
-                    "die Ausnahmen und den Start mit Windows.";
+                wiz.Result = Lang.T("Die Gamma-Automatik läuft jetzt als Symbol neben der Uhr, sobald dieses Fenster geschlossen ist.\n\n", "Auto gamma now runs as an icon next to the clock once you close this window.\n\n") +
+                    Lang.T("Sie schaltet die Gamma-Korrektur ab, solange ein Spiel oder Film im Vollbild läuft. Ein Rechtsklick auf das Symbol zeigt ", "It turns the gamma correction off while a game or movie is running full screen. Right-click the icon for ") +
+                    Lang.T("die Ausnahmen und den Start mit Windows.", "exceptions and the option to start with Windows.");
                 GammaWatcher.Running = true;
                 wiz.Go(Wizard.Page.Done);
             });
@@ -1278,12 +1308,12 @@ class MainForm : Form
         wiz.OldGamma = wiz.GammaCode / 100.0;
         DisplayInfo now = ProfileStore.WaitFor(d.Device, max, full);
         wiz.ResultOk = ProfileStore.Matches(now, max, full);
-        string seen = now == null ? "nichts" : now.Max.ToString("0") + " nits Spitze, " + now.FullFrame.ToString("0") + " nits Vollbild";
+        string seen = now == null ? Lang.T("nichts", "nothing") : now.Max.ToString("0") + Lang.T(" nits Spitze, ", " nits peak, ") + now.FullFrame.ToString("0") + Lang.T(" nits Vollbild", " nits full screen");
         wiz.Result = wiz.ResultOk
-            ? "Das Profil ist aktiv. Windows meldet jetzt " + seen + ".\n\nLaufende Spiele neu starten, damit sie die Werte übernehmen. " +
-              "Spiele mit eigenen HDR-Reglern am besten auf dieselben Werte stellen."
-            : "Das Profil wurde installiert, aber Windows meldet noch " + seen + ".\n\nHDR in den Anzeigeeinstellungen einmal aus- und " +
-              "einschalten oder neu anmelden. Der Startbildschirm dieses Programms zeigt, was Windows meldet.";
+            ? Lang.T("Das Profil ist aktiv. Windows meldet jetzt ", "The profile is active. Windows now reports ") + seen + Lang.T(".\n\nLaufende Spiele neu starten, damit sie die Werte übernehmen. ", ".\n\nRestart any running games so that they pick up the values. ") +
+              Lang.T("Spiele mit eigenen HDR-Reglern am besten auf dieselben Werte stellen.", "In games with their own HDR sliders, it is best to enter the same values.")
+            : Lang.T("Das Profil wurde installiert, aber Windows meldet noch ", "The profile has been installed, but Windows still reports ") + seen + Lang.T(".\n\nHDR in den Anzeigeeinstellungen einmal aus- und ", ".\n\nTurn HDR off and on again in the display settings, ") +
+              Lang.T("einschalten oder neu anmelden. Der Startbildschirm dieses Programms zeigt, was Windows meldet.", "or sign out and back in. The start page of this program shows what Windows reports.");
         wiz.Go(Wizard.Page.Done);
     }
 
@@ -1293,7 +1323,7 @@ class MainForm : Form
         wiz.OldSat = 1;
         wiz.OldGammaWhite = 0;
         wiz.ResultOk = true;
-        wiz.Result = "Die Kalibrierung wurde entfernt. Es gelten wieder die Werte, die der Bildschirm selbst meldet.";
+        wiz.Result = Lang.T("Die Kalibrierung wurde entfernt. Es gelten wieder die Werte, die der Bildschirm selbst meldet.", "The calibration has been removed. The values reported by the display itself apply again.");
         wiz.Go(Wizard.Page.Done);
     }
 
@@ -1387,7 +1417,7 @@ class GammaWatcher
             displays = DisplayInfo.List().FindAll(delegate(DisplayInfo d) { return d.Hdr; });
             Refresh = false; refreshed = now; lastForeground = fg;
         }
-        string status = displays.Count == 0 ? "HDR ist ausgeschaltet" : "Keine Gamma-Korrektur gespeichert";
+        string status = displays.Count == 0 ? Lang.T("HDR ist ausgeschaltet", "HDR is turned off") : Lang.T("Keine Gamma-Korrektur gespeichert", "No gamma correction saved");
         bool anyPaused = false;
         foreach (DisplayInfo d in displays)
         {
@@ -1407,8 +1437,8 @@ class GammaWatcher
                 catch (Exception ex) { st.RetryAt = now.AddSeconds(30); Status = ex.Message; return; }
             }
             anyPaused |= paused;
-            if (paused) status = "Gamma pausiert" + (st.App == null ? "" : ": " + st.App);
-            else if (!anyPaused) status = "Gamma aktiv (" + o[14].ToString("0.00", CultureInfo.GetCultureInfo("de-DE")) + ")";
+            if (paused) status = Lang.T("Gamma pausiert", "Gamma paused") + (st.App == null ? "" : ": " + st.App);
+            else if (!anyPaused) status = Lang.T("Gamma aktiv (", "Gamma active (") + o[14].ToString("0.00", Lang.Culture) + ")";
         }
         Paused = anyPaused;
         Status = status;
@@ -1491,12 +1521,12 @@ class GammaWatcher
     static string ProcessName(uint pid)
     {
         IntPtr h = OpenProcess(0x1000, false, pid); // nur PROCESS_QUERY_LIMITED_INFORMATION
-        if (h == IntPtr.Zero) return "Unbekanntes Programm";
+        if (h == IntPtr.Zero) return Lang.T("Unbekanntes Programm", "Unknown program");
         var sb = new StringBuilder(1024);
         uint n = 1024;
         bool ok = QueryFullProcessImageNameW(h, 0, sb, ref n);
         CloseHandle(h);
-        return ok ? Path.GetFileName(sb.ToString()) : "Unbekanntes Programm";
+        return ok ? Path.GetFileName(sb.ToString()) : Lang.T("Unbekanntes Programm", "Unknown program");
     }
 
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int L, T, R, B; }
@@ -1526,7 +1556,7 @@ class GammaWatcher
 // Symbol neben der Uhr.
 class TrayApp : ApplicationContext
 {
-    const string Key = @"Software\Windows10HdrCalibrationTool", RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "Windows10HdrCalibrationTool";
+    const string Key = Lang.Key, RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "Windows10HdrCalibrationTool";
     readonly GammaWatcher watcher = new GammaWatcher();
     readonly NotifyIcon icon = new NotifyIcon();
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 500 };
@@ -1540,11 +1570,11 @@ class TrayApp : ApplicationContext
             if (list != null) watcher.Exceptions.UnionWith(list);
         }
         icon.Icon = on;
-        icon.Text = "HDR-Gamma-Automatik";
+        icon.Text = Lang.T("HDR-Gamma-Automatik", "HDR auto gamma");
         icon.ContextMenuStrip = new ContextMenuStrip();
         icon.ContextMenuStrip.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e) { BuildMenu(); e.Cancel = false; };
         icon.Visible = true;
-        icon.ShowBalloonTip(5000, "Gamma-Automatik läuft", "Rechtsklick auf das Symbol zeigt Ausnahmen und Einstellungen.", ToolTipIcon.None);
+        icon.ShowBalloonTip(5000, Lang.T("Gamma-Automatik läuft", "Auto gamma is running"), Lang.T("Rechtsklick auf das Symbol zeigt Ausnahmen und Einstellungen.", "Right-click the icon for exceptions and settings."), ToolTipIcon.None);
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += delegate { watcher.Refresh = true; };
         Microsoft.Win32.SystemEvents.SessionEnding += delegate { Stop(); };
         timer.Tick += delegate { Tick(); };
@@ -1564,11 +1594,12 @@ class TrayApp : ApplicationContext
     {
         ToolStripItemCollection m = icon.ContextMenuStrip.Items;
         m.Clear();
+        Lang.Load();
         m.Add(new ToolStripMenuItem(watcher.Status) { Enabled = false });
         m.Add(new ToolStripSeparator());
-        m.Add(new ToolStripMenuItem("Automatik aktiv", null, delegate { watcher.Enabled = !watcher.Enabled; }) { Checked = watcher.Enabled });
+        m.Add(new ToolStripMenuItem(Lang.T("Automatik aktiv", "Automatic switching on"), null, delegate { watcher.Enabled = !watcher.Enabled; }) { Checked = watcher.Enabled });
 
-        var keep = new ToolStripMenuItem("Gamma behalten bei");
+        var keep = new ToolStripMenuItem(Lang.T("Gamma behalten bei", "Keep gamma for"));
         var apps = new SortedSet<string>(watcher.Exceptions, StringComparer.OrdinalIgnoreCase);
         apps.UnionWith(watcher.Recent);
         foreach (string a in apps)
@@ -1576,15 +1607,16 @@ class TrayApp : ApplicationContext
             string app = a;
             keep.DropDownItems.Add(new ToolStripMenuItem(app.Replace("&", "&&"), null, delegate { Toggle(app); }) { Checked = watcher.Exceptions.Contains(app) });
         }
-        if (apps.Count == 0) keep.DropDownItems.Add(new ToolStripMenuItem("Noch kein Vollbildprogramm erkannt") { Enabled = false });
+        if (apps.Count == 0) keep.DropDownItems.Add(new ToolStripMenuItem(Lang.T("Noch kein Vollbildprogramm erkannt", "No full-screen program detected yet")) { Enabled = false });
         keep.DropDownItems.Add(new ToolStripSeparator());
-        keep.DropDownItems.Add(new ToolStripMenuItem("Programm auswählen…", null, delegate { Browse(); }));
+        keep.DropDownItems.Add(new ToolStripMenuItem(Lang.T("Programm auswählen…", "Choose a program…"), null, delegate { Browse(); }));
         m.Add(keep);
 
-        m.Add(new ToolStripMenuItem("Mit Windows starten", null, delegate { SetAutostart(!Autostart); }) { Checked = Autostart });
-        m.Add(new ToolStripMenuItem("Kalibrierung öffnen", null, delegate { Process.Start(Application.ExecutablePath); }));
+        m.Add(new ToolStripMenuItem(Lang.T("Mit Windows starten", "Start with Windows"), null, delegate { SetAutostart(!Autostart); }) { Checked = Autostart });
+        m.Add(new ToolStripMenuItem(Lang.T("English", "Deutsch"), null, delegate { Lang.Toggle(); }));
+        m.Add(new ToolStripMenuItem(Lang.T("Kalibrierung öffnen", "Open calibration"), null, delegate { Process.Start(Application.ExecutablePath); }));
         m.Add(new ToolStripSeparator());
-        m.Add(new ToolStripMenuItem("Beenden", null, delegate { Stop(); ExitThread(); }));
+        m.Add(new ToolStripMenuItem(Lang.T("Beenden", "Quit"), null, delegate { Stop(); ExitThread(); }));
     }
 
     void Toggle(string app)
@@ -1600,7 +1632,7 @@ class TrayApp : ApplicationContext
 
     void Browse()
     {
-        using (var f = new OpenFileDialog { Filter = "Programme (*.exe)|*.exe", Title = "Bei diesem Programm die Gamma-Korrektur behalten" })
+        using (var f = new OpenFileDialog { Filter = Lang.T("Programme (*.exe)|*.exe", "Programs (*.exe)|*.exe"), Title = Lang.T("Bei diesem Programm die Gamma-Korrektur behalten", "Keep the gamma correction for this program") })
             if (f.ShowDialog() == DialogResult.OK && !watcher.Exceptions.Contains(Path.GetFileName(f.FileName))) Toggle(Path.GetFileName(f.FileName));
     }
 
@@ -1654,7 +1686,14 @@ static class Program
     static int Main(string[] args)
     {
         SetProcessDpiAwarenessContext(new IntPtr(-4)); // Per-Monitor V2
-        if (args.Length == 2 && args[0] == "--bilder") { Images(args[1]); return 0; }
+        Lang.Load();
+        if (args.Length > 0) args[0] = args[0].Replace("--images", "--bilder").Replace("--selftest", "--selbsttest").Replace("--tray", GammaWatcher.Argument);
+        if (args.Length >= 2 && args[0] == "--bilder")
+        {
+            if (args.Length > 2) Lang.German = args[2] == "de";
+            Images(args[1]);
+            return 0;
+        }
         Application.EnableVisualStyles();
         if (args.Length == 2 && args[0] == "--selbsttest")
             using (new Mutex(false, GammaWatcher.BusyName)) return SelfTest(args[1]);
@@ -1672,11 +1711,11 @@ static class Program
         try
         {
             if (!ProfileStore.Supported())
-                throw new Exception("Diese Windows-Version unterstützt keine HDR-Farbprofile. Nötig ist Windows 10 Version 2004 oder neuer.");
+                throw new Exception(Lang.T("Diese Windows-Version unterstützt keine HDR-Farbprofile. Nötig ist Windows 10 Version 2004 oder neuer.", "This version of Windows does not support HDR color profiles. Windows 10 version 2004 or later is required."));
             List<DisplayInfo> hdr = DisplayInfo.List().FindAll(delegate(DisplayInfo d) { return d.Hdr; });
             if (hdr.Count == 0)
             {
-                if (MessageBox.Show("Auf keinem Bildschirm ist HDR eingeschaltet.\n\nAnzeigeeinstellungen öffnen?", "Windows 10 HDR Calibration Tool",
+                if (MessageBox.Show(Lang.T("Auf keinem Bildschirm ist HDR eingeschaltet.\n\nAnzeigeeinstellungen öffnen?", "HDR is not turned on for any display.\n\nOpen the display settings?"), "Windows 10 HDR Calibration Tool",
                         MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
                     Process.Start("ms-settings:display");
                 return 1;
@@ -1736,7 +1775,7 @@ static class Program
                 }
             }
             // Farbtafel: bei 100 % exakt die Referenzfarben, bei 130 % nur noch in den Punkten; Luminanz bleibt gleich.
-            Wizard.SaveChart(Path.Combine(dir, "HDR-Referenzfarben.png"));
+            Wizard.SaveChart(Path.Combine(dir, "HDR-Reference-Colors.png"));
             wiz.Go(Wizard.Page.Color);
             using (Graphics g = Graphics.FromImage(bmp)) wiz.Draw(g);
             r.UploadUi(bmp);
