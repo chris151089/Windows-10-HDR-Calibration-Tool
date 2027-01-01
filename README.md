@@ -1,67 +1,70 @@
 # Windows 10 HDR Calibration Tool
 
-HDR-Kalibrierung für Windows 10, angelehnt an die „Windows HDR Calibration“-App, die es nur für Windows 11 gibt.
-Eine einzelne EXE ohne weitere Abhängigkeiten. Die Oberfläche ist deutsch.
+HDR calibration for Windows 10, modelled on the "Windows HDR Calibration" app that is only available for Windows 11.
+A single EXE with no extra dependencies. The user interface is in German, so this page gives the German labels where they matter.
 
-## Was es macht
+## What it does
 
-In sechs Schritten mit eigenen Testbildern:
+Six steps, each with its own test pattern:
 
-1. Schwarzwert
-2. Spitzenhelligkeit auf kleiner Fläche (10 %)
-3. Helligkeit im Vollbild
-4. Farbsättigung (optional, 80–150 %)
-5. Desktop-Helligkeit: derselbe Wert wie „Helligkeitsbalance für SDR-Inhalte“ in Windows
-6. Desktop-Gamma (optional, standardmäßig aus): Gamma 1,8 bis 2,6 (Standard 2,2) statt der sRGB-Kurve
+1. Black level
+2. Peak brightness on a small area (10 %)
+3. Full-screen brightness
+4. Color saturation (optional, 80–150 %)
+5. Desktop brightness: the same value as "SDR content brightness balance" in the Windows settings
+6. Desktop gamma (optional, off by default): gamma 1.8 to 2.6 (default 2.2) instead of the sRGB curve
 
-Sättigung und Gamma wirken auf das ganze Bild, auch auf HDR-Spiele und HDR-Filme.
-Die Gamma-Korrektur gilt für die eingestellte Desktop-Helligkeit. Wird diese später in Windows geändert, über „Nur Desktop“ neu speichern.
+Saturation and gamma affect the whole picture, including HDR games and HDR movies.
+The gamma correction is calculated for the desktop brightness you set. If you change that brightness in Windows later, save again using "Nur Desktop" (desktop only).
 
-Das Ergebnis wird als ICC-Profil mit `MHC2`-Tag installiert und dem Bildschirm als HDR-Profil zugeordnet.
-Nach dem Speichern liest das Programm die Werte aus DXGI zurück und zeigt an, ob Windows sie übernommen hat.
+The result is installed as an ICC profile with an `MHC2` tag and assigned to the display as its HDR profile.
+After saving, the tool reads the values back from DXGI and shows whether Windows has applied them.
 
-## Voraussetzungen
+## Requirements
 
-- Windows 10 Version 2004 oder neuer, 64 Bit
-- Bildschirm und Grafikkarte mit eingeschaltetem HDR
+- Windows 10 version 2004 or later, 64-bit
+- A display and graphics card with HDR turned on
 
-Microsoft dokumentiert die verwendeten `ColorProfile…`-Funktionen erst ab Build 20348. In Windows 10 22H2 (19045) sind sie vorhanden.
-Für das Setzen der Desktop-Helligkeit gibt es in Windows 10 keine dokumentierte Funktion; das Programm nutzt den undokumentierten `DisplayConfigSetDeviceInfo`-Typ `0xFFFFFFEE`.
+Microsoft documents the `ColorProfile…` functions used here only from build 20348 onwards. They are present in Windows 10 22H2 (19045).
+Windows 10 has no documented function for setting the desktop brightness, so the tool uses the undocumented `DisplayConfigSetDeviceInfo` type `0xFFFFFFEE`.
 
-## Bauen und starten
+## Build and run
 
-`build.cmd` ausführen. Es nutzt den C#-Compiler, der mit Windows geliefert wird. Danach `Windows10HdrCalibrationTool.exe` starten.
+Run `build.cmd`. It uses the C# compiler that ships with Windows. Then start `Windows10HdrCalibrationTool.exe`.
 
-Bedienung: Maus oder `←`/`→` (mit Umschalt grob), `Enter` weiter, `Rücktaste` zurück, `Esc` beendet.
+Controls: mouse or `←`/`→` (hold `Shift` for larger steps), `Enter` for next, `Backspace` for back, `Esc` to quit.
 
-Vor dem Kalibrieren dynamisches Tone-Mapping am Bildschirm ausschalten oder HGiG wählen. Sonst verschwindet das Muster nie oder zu spät.
+Before calibrating, turn off dynamic tone mapping on the display or select HGiG. Otherwise the pattern disappears too late or not at all.
 
-### Sättigung mit Referenz abgleichen
+### Matching saturation to a reference
 
-Die Sättigung lässt sich nur gegen etwas Bekanntes einstellen. Dazu `HDR-Referenzfarben.png` auf dem Handy im Vollbild öffnen und neben den Bildschirm halten:
+Saturation can only be set by comparing it with something known. Open `HDR-Referenzfarben.png` full screen on a phone and hold it next to the display:
 
-1. Am Handy den Farbmodus „Natürlich“ wählen, True Tone, Nachtmodus und automatische Helligkeit ausschalten.
-2. Handyhelligkeit so einstellen, dass die weißen Felder gleich hell sind.
-3. Regler ziehen, bis Hauttöne und Farben gleich kräftig wirken.
+1. Set the phone to its "Natural" color mode and turn off True Tone, night mode and automatic brightness.
+2. Adjust the phone's brightness until the white patches look equally bright.
+3. Move the slider until skin tones and colors look equally strong.
 
-Der Abgleich ist nur so genau wie das Handydisplay. Ohne Referenz 100 % lassen.
+The match is only as accurate as the phone's display. Without a reference, leave the slider at 100 %.
 
-### Gamma-Automatik
+### Automatic gamma switching
 
-`Windows10HdrCalibrationTool.exe --automatik` (oder der Knopf „Gamma-Automatik“) startet ein Symbol neben der Uhr.
-Es pausiert die Gamma-Korrektur, solange auf einem HDR-Bildschirm ein Programm im Vollbild läuft, und schaltet sie danach wieder ein.
+`Windows10HdrCalibrationTool.exe --automatik` (or the "Gamma-Automatik" button) adds an icon to the notification area.
+It pauses the gamma correction while an app is running full screen on an HDR display and turns it back on afterwards.
 
-- „Gamma behalten bei“ im Rechtsklick-Menü legt Ausnahmen fest, zum Beispiel Spiele ohne HDR.
-- „Mit Windows starten“ trägt das Programm in den Autostart des Benutzers ein (standardmäßig aus).
-- Ob ein Programm HDR ausgibt, ist nicht erkennbar; es zählt nur das Vollbild. Videos in einem Fenster werden nicht erkannt.
-- Das Programm liest nur Fenstergröße und Programmname und greift nicht in andere Programme ein.
+Right-click the icon for these options:
 
-## Entfernen
+- "Gamma behalten bei" (keep gamma for) sets exceptions, for example games without HDR.
+- "Mit Windows starten" (start with Windows) adds the tool to the current user's startup apps. It is off by default.
 
-Programm starten und „Kalibrierung entfernen“ wählen. Das Profil bitte nicht von Hand löschen:
-Windows behält die zuletzt geladenen Werte sonst bei. Das Programm lädt deshalb vor dem Entfernen die Originalwerte zurück.
+The tool cannot tell whether an app outputs HDR. It only checks for full screen, so videos playing in a window are not detected.
+It only reads window properties and the program name, and does not interfere with other apps.
+
+## Removing the calibration
+
+Start the tool and choose "Kalibrierung entfernen" (remove calibration). Please don't delete the profile by hand:
+Windows would keep using the values it loaded last. The tool loads the original values back before removing the profile.
 
 ## Tests
 
-- `Windows10HdrCalibrationTool.exe --bilder <Ordner>` rendert alle Seiten unsichtbar und schreibt PNGs und Messwerte.
-- `Windows10HdrCalibrationTool.exe --selbsttest <Datei>` installiert kurz ein Testprofil, prüft, ob Windows die Werte übernimmt, und entfernt es wieder. Eine vorhandene Kalibrierung wird danach wiederhergestellt.
+- `Windows10HdrCalibrationTool.exe --bilder <folder>` renders all pages off screen and writes PNGs and measured values.
+- `Windows10HdrCalibrationTool.exe --selbsttest <file>` briefly installs a test profile, checks that Windows applies the values, and removes it again. An existing calibration is restored afterwards.
