@@ -32,7 +32,8 @@ Vor dem Kalibrieren dynamisches Tone-Mapping am Bildschirm ausschalten oder HGiG
 
 ## Entfernen
 
-Programm starten und „Kalibrierung entfernen“ wählen.
+Programm starten und „Kalibrierung entfernen“ wählen. Das Profil bitte nicht von Hand löschen:
+Windows behält die zuletzt geladenen Werte sonst bei. Das Programm lädt deshalb vor dem Entfernen die Originalwerte zurück.
 
 ## Tests
 

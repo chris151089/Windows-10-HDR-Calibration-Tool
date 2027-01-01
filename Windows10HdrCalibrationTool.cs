@@ -105,6 +105,15 @@ class DisplayInfo
         return result;
     }
 
+    // Gemeldete Werte: 8 Farbkoordinaten, Min, Max, Vollbild.
+    public float[] Values()
+    {
+        var v = new float[11];
+        Array.Copy(Prim, v, 8);
+        v[8] = Min; v[9] = Max; v[10] = FullFrame;
+        return v;
+    }
+
     public static DisplayInfo Find(string device)
     {
         return List().Find(delegate(DisplayInfo d) { return d.Device == device; });
@@ -194,7 +203,7 @@ static class IccProfile
     {
         var b = new List<byte>();
         Sig(b, "MHC2"); U32(b, 0); U32(b, 2);
-        Fix(b, min); Fix(b, max);
+        Fix(b, min + 0.00005); Fix(b, max); // Windows schneidet Min auf 0,0001 ab
         const uint matrix = 36, lut = 36 + 48, lutSize = 16;
         U32(b, matrix); U32(b, lut); U32(b, lut + lutSize); U32(b, lut + 2 * lutSize);
         foreach (double v in SaturationMatrix(sat)) Fix(b, v);
@@ -221,8 +230,10 @@ static class IccProfile
              + m[0, 2] * (m[1, 0] * m[2, 1] - m[1, 1] * m[2, 0]);
     }
 
-    public static byte[] Build(string title, float[] prim, double min, double max, double fullFrame, double sat)
+    public static byte[] Build(string title, float[] prim, double min, double max, double fullFrame, double sat, float[] original)
     {
+        // Windows schneidet die Koordinaten auf 1/1024 ab; etwas aufrunden, damit sie gleich bleiben.
+        prim = Array.ConvertAll(prim, delegate(float v) { return v + 0.0004f; });
         // Primaerfarben so skalieren, dass ihre Summe den Weisspunkt (Y=1) ergibt.
         var m = new double[3, 3];
         for (int c = 0; c < 3; c++)
@@ -244,6 +255,13 @@ static class IccProfile
         add("rTRC", Gamma22()); add("gTRC", Gamma22()); add("bTRC", Gamma22());
         add("lumi", Xyz(0, fullFrame, 0));
         add("MHC2", Mhc2(min, max, sat));
+        if (original != null)
+        {
+            var o = new List<byte>();
+            Sig(o, OriginalTag); U32(o, 0);
+            foreach (float v in original) Fix(o, v);
+            add(OriginalTag, o.ToArray());
+        }
 
         var table = new List<byte>();
         var data = new List<byte>();
@@ -271,25 +289,36 @@ static class IccProfile
         return h.ToArray();
     }
 
+    const string OriginalTag = "HKal"; // privates Tag: Werte vor der Kalibrierung
+
+    static int I32(byte[] f, int o) { return (f[o] << 24) | (f[o + 1] << 16) | (f[o + 2] << 8) | f[o + 3]; }
+    static int FindTag(byte[] f, string name)
+    {
+        int n = I32(f, 128);
+        for (int i = 0; i < n; i++)
+            if (Encoding.ASCII.GetString(f, 132 + i * 12, 4) == name) return I32(f, 132 + i * 12 + 4);
+        return -1;
+    }
+
     // Liest die Saettigung aus einem von uns erzeugten Profil zurueck (Spur = 2s + 1).
     public static double ReadSaturation(byte[] f)
     {
-        Func<int, int> i32 = delegate(int o) { return (f[o] << 24) | (f[o + 1] << 16) | (f[o + 2] << 8) | f[o + 3]; };
-        int n = i32(128);
-        for (int i = 0; i < n; i++)
-        {
-            int e = 132 + i * 12;
-            if (Encoding.ASCII.GetString(f, e, 4) != "MHC2") continue;
-            int tag = i32(e + 4), mo = i32(tag + 20);
-            if (mo == 0) return 1;
-            int q = tag + mo;
-            double trace = (i32(q) + (double)i32(q + 20) + i32(q + 40)) / 65536.0;
-            return (trace - 1) / 2;
-        }
-        return 1;
+        int tag = FindTag(f, "MHC2");
+        if (tag < 0 || I32(f, tag + 20) == 0) return 1;
+        int q = tag + I32(f, tag + 20);
+        double trace = (I32(f, q) + (double)I32(f, q + 20) + I32(f, q + 40)) / 65536.0;
+        return (trace - 1) / 2;
+    }
+
+    public static float[] ReadOriginal(byte[] f)
+    {
+        int tag = FindTag(f, OriginalTag);
+        if (tag < 0) return null;
+        var v = new float[11];
+        for (int i = 0; i < 11; i++) v[i] = I32(f, tag + 8 + i * 4) / 65536f;
+        return v;
     }
 }
-
 static class ProfileStore
 {
     public const string Prefix = "Windows 10 HDR Calibration ";
@@ -390,17 +419,45 @@ static class ProfileStore
             throw new Exception("Benutzerdefinierte Farbprofile konnten für diesen Bildschirm nicht umgeschaltet werden.");
     }
 
+    // Werte ohne Kalibrierung: aus dem aktiven eigenen Profil, sonst die aktuell gemeldeten.
+    static float[] Original(DisplayInfo d)
+    {
+        string n = Active(d);
+        float[] v = null;
+        if (IsOurs(n))
+            try { v = IccProfile.ReadOriginal(File.ReadAllBytes(Path.Combine(ColorDir(), n))); } catch (IOException) { }
+        return v ?? d.Values();
+    }
+
     public static string Apply(DisplayInfo d, double min, double max, double fullFrame, double sat)
+    {
+        return Install(d, Original(d), min, max, fullFrame, sat);
+    }
+
+    // Windows behaelt die zuletzt geladenen Werte auch ohne Profil bei. Deshalb zuerst ein
+    // neutrales Profil mit den Originalwerten laden und erst dieses entfernen.
+    public static DisplayInfo Reset(DisplayInfo d)
+    {
+        float[] o = Original(d);
+        string neutral = Install(d, o, o[8], o[9], o[10], 1);
+        DisplayInfo now = WaitFor(d.Device, o[9], o[10]);
+        Remove(d, neutral);
+        if (!Matches(now, o[9], o[10]))
+            throw new Exception("Das Profil ist entfernt, aber Windows meldet noch die alten Werte. Bitte den PC neu starten.");
+        return now;
+    }
+
+    static string Install(DisplayInfo d, float[] original, double min, double max, double fullFrame, double sat)
     {
         if (!d.HasPath) throw new Exception("Der Bildschirm wurde in der Windows-Anzeigekonfiguration nicht gefunden.");
         string old = Active(d);
-        string name = Prefix + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss") + ".icm";
+        string name = Prefix + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss-fff") + ".icm";
         string dir = Path.Combine(Path.GetTempPath(), "hdrkal-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         string file = Path.Combine(dir, name);
         try
         {
-            File.WriteAllBytes(file, IccProfile.Build(Path.GetFileNameWithoutExtension(name), d.Prim, min, max, fullFrame, sat));
+            File.WriteAllBytes(file, IccProfile.Build(Path.GetFileNameWithoutExtension(name), original, min, max, fullFrame, sat, original));
             if (!InstallColorProfileW(null, file))
                 throw new Exception("Das Farbprofil konnte nicht installiert werden: " + new System.ComponentModel.Win32Exception().Message);
         }
@@ -421,7 +478,7 @@ static class ProfileStore
         return name;
     }
 
-    public static void Remove(DisplayInfo d, string name)
+    static void Remove(DisplayInfo d, string name)
     {
         Com.Check(ColorProfileRemoveDisplayAssociation(CurrentUser, name, d.Adapter, d.SourceId, true), "Entfernen des Profils");
         UninstallColorProfileW(null, name, true);
@@ -940,7 +997,7 @@ class MainForm : Form
 
     void RemoveProfile()
     {
-        ProfileStore.Remove(wiz.Display, ProfileStore.Active(wiz.Display));
+        ProfileStore.Reset(wiz.Display);
         wiz.ResultOk = true;
         wiz.Result = "Die Kalibrierung wurde entfernt. Es gelten wieder die Werte, die der Bildschirm selbst meldet.";
         wiz.Go(Wizard.Page.Done);
@@ -1069,7 +1126,7 @@ static class Program
                 }
             }
         }
-        byte[] icc = IccProfile.Build("Test", d.Prim, 0.01, 1000, 600, 1.3);
+        byte[] icc = IccProfile.Build("Test", d.Prim, 0.01, 1000, 600, 1.3, d.Values());
         File.WriteAllBytes(Path.Combine(dir, "test.icm"), icc);
         log.AppendLine("Sättigung zurückgelesen: " + IccProfile.ReadSaturation(icc));
         File.WriteAllText(Path.Combine(dir, "werte.txt"), log.ToString(), Encoding.UTF8);
@@ -1101,6 +1158,7 @@ static class Program
             string name = null;
             try
             {
+                if (ProfileStore.Matches(d, 1234, 567)) throw new Exception("Windows meldet bereits die Testwerte; so ist kein Test möglich.");
                 name = ProfileStore.Apply(d, 0.05, 1234, 567, 1);
                 DisplayInfo now = ProfileStore.WaitFor(d.Device, 1234, 567);
                 bool ok = ProfileStore.Matches(now, 1234, 567);
@@ -1110,10 +1168,16 @@ static class Program
             }
             finally
             {
-                if (name != null) ProfileStore.Remove(d, name);
+                if (name != null) ProfileStore.Reset(d);
                 if (!scope && ProfileStore.UsesUserScope(d)) ProfileStore.SetUserScope(d, false);
             }
-            log.AppendLine("nachher: " + Show(ProfileStore.WaitFor(d.Device, d.Max, d.FullFrame)) + " aktiv=" + ProfileStore.Active(d) + " userScope=" + ProfileStore.UsesUserScope(d));
+            DisplayInfo after = DisplayInfo.Find(d.Device);
+            float[] a = d.Values(), b = after.Values();
+            bool reset = true;
+            for (int i = 0; i < 11; i++) reset &= Math.Abs(a[i] - b[i]) < 0.002;
+            if (!reset) code = 3;
+            log.AppendLine(reset ? "OK: Ausgangswerte wiederhergestellt." : "FEHLER: Ausgangswerte nicht wiederhergestellt.");
+            log.AppendLine("nachher: " + Show(after) + " aktiv=" + ProfileStore.Active(d) + " userScope=" + ProfileStore.UsesUserScope(d));
         }
         catch (Exception ex) { log.AppendLine("FEHLER: " + ex.Message); code = 1; }
         File.WriteAllText(file, log.ToString(), Encoding.UTF8);
