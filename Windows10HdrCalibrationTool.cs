@@ -583,7 +583,7 @@ static class ProfileStore
 class Renderer : IDisposable
 {
     const string Hlsl = @"
-cbuffer C : register(b0) { float mode, level, sat, uiNits; float2 size; float oldSat, white, gamma, oldWhite; float2 pad; };
+cbuffer C : register(b0) { float mode, level, sat, uiNits; float2 size; float oldSat, white, gamma, oldWhite; float inset, pad; };
 Texture2D<float4> ui : register(t0);
 float4 vs(uint id : SV_VertexID) : SV_Position {
     return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1);
@@ -615,21 +615,6 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
         if (all(abs(c) < r)) nits = checker(c + r, r.y / 2) ? level : 10000;
     } else if (mode == 3) {                   // ganze Flaeche
         nits = checker(p, size.y / 8) ? level : 10000;
-    } else if (mode == 4) {                   // Farben: oben original, unten angepasst
-        float2 a = float2(size.x * 0.1, size.y * 0.08), b = float2(size.x * 0.9, size.y * 0.68);
-        if (all(p > a) && all(p < b)) {
-            float2 t = (p - a) / (b - a);
-            float row = floor(t.y * 3), y = frac(t.y * 3);
-            float3 col;
-            if (row == 0) col = lin(hue(t.x));
-            else if (row == 1) col = lin(lerp(0.75, hue(t.x), 0.45));
-            else {
-                float3 s[6] = { float3(.94,.78,.68), float3(.76,.55,.43), float3(.42,.27,.20),
-                                float3(.45,.65,.88), float3(.36,.52,.24), float3(.60,.60,.60) };
-                col = lin(s[min(5, (int)(t.x * 6))]);
-            }
-            nits = y < 0.9 ? 200 * satur(col, y < 0.45 ? 1 : sat) : 0;
-        }
     } else if (mode == 6) {                   // Gamma: oben Windows-Standard, unten Einstellung
         float2 a = float2(size.x * 0.1, size.y * 0.08), b = float2(size.x * 0.9, size.y * 0.68);
         if (all(p > a) && all(p < b)) {
@@ -648,7 +633,14 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
         }
     }
     float4 u = ui.Load(int3(p, 0));
-    if (u.a > 0) nits = lin(u.rgb / u.a) * uiNits * u.a + nits * (1 - u.a);
+    float2 cell = (p / size - float2(0.1, 0.08)) / float2(0.8, 0.6) * float2(6, 4);
+    if (mode == 4 && all(cell > 0) && all(cell < float2(6, 4))) {
+        // Referenztafel in Desktop-Helligkeit; auf Wunsch zeigt ein Punkt je Feld die 100-%-Farbe.
+        float2 f = (frac(cell) - 0.5) * float2(size.x * 0.8 / 6, size.y * 0.6 / 4);
+        bool original = inset > 0 && length(f) < size.y * 0.03;
+        nits = satur(white * lin(u.rgb), original ? 1 : sat);
+    }
+    else if (u.a > 0) nits = lin(u.rgb / u.a) * uiNits * u.a + nits * (1 - u.a);
     // Das aktive Profil wirkt auch auf dieses Bild: Gamma und Saettigung vorab herausrechnen.
     if (oldWhite > 0) nits = curve(nits, oldWhite, true);
     if (oldSat != 1) nits = satur(nits, 1 / oldSat);
@@ -750,7 +742,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
     public void Render(Wizard z)
     {
         float[] c = { z.Mode, (float)z.Level, (float)z.Sat, (float)z.UiNits, w, h, (float)z.OldSat, (float)z.DesktopNits,
-                      z.Gamma ? 1 : 0, (float)z.OldGammaWhite, 0, 0 };
+                      z.Gamma ? 1 : 0, (float)z.OldGammaWhite, z.ShowOriginal ? 1 : 0, 0 };
         GCHandle pin = GCHandle.Alloc(c, GCHandleType.Pinned);
         Com.Fn<UpdateRes>(ctx, 48)(ctx, cb, 0, IntPtr.Zero, pin.AddrOfPinnedObject(), 0, 0);
         pin.Free();
@@ -827,7 +819,8 @@ class Wizard
     public int BlackCode = 0, PeakCode, FullCode, SatPercent = 100; // Codes: 10-Bit-PQ
     public double OldSat = 1, OldGammaWhite;
     public int DesktopPercent;                 // wie der Regler in den Windows-Einstellungen
-    public bool Gamma;
+    public bool Gamma, ShowOriginal;
+    string notice;
     public readonly double StartNits;
     readonly int startPercent;
     public string Result = "";
@@ -896,7 +889,7 @@ class Wizard
     public double Level { get { return Current >= Page.Black && Current <= Page.Full ? Pq.ToNits(Value / 1023.0) : 0; } }
     public double UiNits { get { return Current == Page.Black ? 30 : Current == Page.Desktop ? DesktopNits : 160; } }
 
-    public void Go(Page p) { Current = p; dragging = false; Dirty = true; }
+    public void Go(Page p) { Current = p; notice = null; dragging = false; Dirty = true; }
     void ToggleGamma() { Gamma = !Gamma; Dirty = true; }
     void Next() { if (Current < Page.Summary) Go(Current + 1); }
     void Back() { if (Current > Page.Intro && Current <= Page.Summary) Go(Current - 1); }
@@ -945,9 +938,50 @@ class Wizard
         using (Font txt = new Font("Segoe UI", 20 * u, GraphicsUnit.Pixel))
         {
             if (Current == Page.Desktop) DrawDesktop(g, u);
+            if (Current == Page.Color) DrawChart(g, new RectangleF(W * 0.1f, H * 0.08f, W * 0.8f, H * 0.6f));
             if (IsStep) DrawCalibration(g, u, mid, txt);
             else DrawText(g, u, big, mid, txt);
         }
+    }
+
+    // Referenzfarben (sRGB): Hauttoene, bekannte Dinge, Grundfarben, Graustufen.
+    public static readonly int[] Chart = {
+        0xF1D3C0, 0xDDAE90, 0xC2906F, 0x9C6B4C, 0x704832, 0x472D22,
+        0x7FA8D6, 0x5B7A3A, 0xE58A2B, 0xF0D03C, 0xB8322A, 0x6B3F7A,
+        0xE02020, 0x20B040, 0x2848D0, 0x20B8C8, 0xC830A0, 0xE8D820,
+        0xFFFFFF, 0xC8C8C8, 0x969696, 0x646464, 0x373737, 0x000000 };
+
+    public static void DrawChart(Graphics g, RectangleF r)
+    {
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.None;
+        using (var b = new SolidBrush(Color.FromArgb(80, 80, 80))) g.FillRectangle(b, r);
+        float cw = r.Width / 6, ch = r.Height / 4, gap = r.Height * 0.012f;
+        for (int i = 0; i < Chart.Length; i++)
+            using (var b = new SolidBrush(Color.FromArgb(255, Color.FromArgb(Chart[i]))))
+                g.FillRectangle(b, r.X + i % 6 * cw + gap, r.Y + i / 6 * ch + gap, cw - 2 * gap, ch - 2 * gap);
+        g.SmoothingMode = old;
+    }
+
+    public static void SaveChart(string file)
+    {
+        using (var bmp = new Bitmap(1920, 810, PixelFormat.Format24bppRgb))
+        {
+            using (Graphics g = Graphics.FromImage(bmp)) DrawChart(g, new RectangleF(0, 0, bmp.Width, bmp.Height));
+            bmp.Save(file, ImageFormat.Png);
+        }
+    }
+
+    void SaveReference()
+    {
+        const string name = "HDR-Referenzfarben.png";
+        try
+        {
+            SaveChart(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), name));
+            notice = "Gespeichert im Ordner „Bilder“ als " + name + ". Aufs Handy schicken, im Vollbild öffnen und neben den Bildschirm halten.";
+        }
+        catch (Exception ex) { notice = "Speichern fehlgeschlagen: " + ex.Message; }
+        Dirty = true;
     }
 
     // Nachgebildeter Desktop; wird wie echte SDR-Inhalte mit der eingestellten Helligkeit angezeigt.
@@ -1032,7 +1066,8 @@ class Wizard
         else
         {
             title = "4/6  Farbsättigung (optional)";
-            hint = "Je Reihe: oben das Original, unten deine Einstellung. Wirkt auf das ganze Bild in HDR. 100 % = unverändert.";
+            hint = notice ?? "Referenzbild auf dem Handy daneben halten (Farbmodus „Natürlich“, True Tone/Nachtmodus aus, Weiß gleich hell). " +
+                   "Ziehen, bis Hauttöne und Farben gleich kräftig sind. Ohne Referenz: 100 %.";
             val = SatPercent + " %";
         }
         using (var right = new StringFormat { Alignment = StringAlignment.Far })
@@ -1059,7 +1094,13 @@ class Wizard
         int by = panel.Bottom - (int)(64 * u);
         AddButton(g, u, txt, "Zurück", x, by, 150, false, Back);
         AddButton(g, u, txt, "Weiter", x + iw - (int)(150 * u), by, 150, true, Next);
-        using (var c = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        if (Current == Page.Color)
+        {
+            AddButton(g, u, txt, "Referenzbild speichern", x + iw / 2 - (int)(290 * u), by, 280, false, SaveReference);
+            AddButton(g, u, txt, ShowOriginal ? "100 % ausblenden" : "100 % einblenden", x + iw / 2 + (int)(10 * u), by, 280, false,
+                      delegate { ShowOriginal = !ShowOriginal; Dirty = true; });
+        }
+        else using (var c = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             g.DrawString(HasSlider ? "← → fein   ·   Umschalt grob   ·   Esc beendet" : "Leertaste schaltet um   ·   Esc beendet", txt, Brushes.Gray,
                 new RectangleF(x, by, iw, 42 * u), c);
     }
@@ -1296,7 +1337,7 @@ static class Program
         {
             var wiz = new Wizard(d, w, h);
             wiz.HasOwnProfile = true; wiz.MoreDisplays = true;
-            wiz.BlackCode = 60; wiz.PeakCode = 767; wiz.FullCode = 693; wiz.SatPercent = 130; wiz.DesktopPercent = 30; wiz.Gamma = true;
+            wiz.BlackCode = 60; wiz.PeakCode = 767; wiz.FullCode = 693; wiz.SatPercent = 130; wiz.DesktopPercent = 30; wiz.Gamma = true; wiz.ShowOriginal = true;
             wiz.Result = "Beispieltext"; wiz.ResultOk = true;
             foreach (Wizard.Page p in Enum.GetValues(typeof(Wizard.Page)))
             {
@@ -1327,8 +1368,35 @@ static class Program
                     o.Save(Path.Combine(dir, (int)p + "-" + p + ".png"), ImageFormat.Png);
                 }
             }
+            // Farbtafel: bei 100 % exakt die Referenzfarben, bei 130 % nur noch in den Punkten; Luminanz bleibt gleich.
+            Wizard.SaveChart(Path.Combine(dir, "HDR-Referenzfarben.png"));
+            wiz.Go(Wizard.Page.Color);
+            using (Graphics g = Graphics.FromImage(bmp)) wiz.Draw(g);
+            r.UploadUi(bmp);
+            foreach (int percent in new int[] { 100, 130 })
+            {
+                wiz.SatPercent = percent; r.Render(wiz); float[] n = r.ReadNits();
+                double field = 0, dot = 0, lum = 0;
+                for (int c = 0; c < 24; c++)
+                {
+                    int cx = (int)(w * (0.1 + 0.8 * (c % 6 + 0.5) / 6)), cy = (int)(h * (0.08 + 0.6 * (c / 6 + 0.5) / 4));
+                    int inner = (cy * w + cx) * 3, outer = (cy * w + cx - 70) * 3;
+                    double l = 0, want = 0;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        double v = ((Wizard.Chart[c] >> (16 - 8 * k)) & 255) / 255.0, weight = k == 0 ? 0.2126 : k == 1 ? 0.7152 : 0.0722;
+                        v = wiz.DesktopNits * (v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4));
+                        dot = Math.Max(dot, Math.Abs(n[inner + k] - v)); field = Math.Max(field, Math.Abs(n[outer + k] - v));
+                        l += weight * n[outer + k]; want += weight * v;
+                    }
+                    lum = Math.Max(lum, Math.Abs(l - want));
+                }
+                log.AppendLine(string.Format(CultureInfo.InvariantCulture, "Farbtafel {0} %: Abweichung Feld {1:0.###}, Punkt {2:0.###}, Luminanz {3:0.###} nits", percent, field, dot, lum));
+            }
             // Gegenprobe: Herausrechnen des aktiven Profils muss die Gamma-Korrektur genau aufheben.
             wiz.Go(Wizard.Page.Gamma);
+            using (Graphics g = Graphics.FromImage(bmp)) wiz.Draw(g);
+            r.UploadUi(bmp);
             wiz.Gamma = false; r.Render(wiz); float[] plain = r.ReadNits();
             wiz.Gamma = true; r.Render(wiz); float[] on = r.ReadNits();
             wiz.OldGammaWhite = wiz.DesktopNits; r.Render(wiz); float[] undone = r.ReadNits();

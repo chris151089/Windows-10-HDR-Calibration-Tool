@@ -36,6 +36,16 @@ Bedienung: Maus oder `←`/`→` (mit Umschalt grob), `Enter` weiter, `Rücktast
 
 Vor dem Kalibrieren dynamisches Tone-Mapping am Bildschirm ausschalten oder HGiG wählen. Sonst verschwindet das Muster nie oder zu spät.
 
+### Sättigung mit Referenz abgleichen
+
+Die Sättigung lässt sich nur gegen etwas Bekanntes einstellen. Dazu `HDR-Referenzfarben.png` auf dem Handy im Vollbild öffnen und neben den Bildschirm halten:
+
+1. Am Handy den Farbmodus „Natürlich“ wählen, True Tone, Nachtmodus und automatische Helligkeit ausschalten.
+2. Handyhelligkeit so einstellen, dass die weißen Felder gleich hell sind.
+3. Regler ziehen, bis Hauttöne und Farben gleich kräftig wirken.
+
+Der Abgleich ist nur so genau wie das Handydisplay. Ohne Referenz 100 % lassen.
+
 ## Entfernen
 
 Programm starten und „Kalibrierung entfernen“ wählen. Das Profil bitte nicht von Hand löschen:
