@@ -77,6 +77,7 @@ The match is only as accurate as the phone's display. Without a reference, leave
 
 The "Auto gamma" button (or `Windows10HdrCalibrationTool.exe --tray`) adds an icon to the notification area.
 It pauses the gamma correction while an app is running full screen on an HDR display and turns it back on afterwards.
+The button appears on the start page once you have saved a calibration with gamma correction, and is hidden while the icon is already running.
 
 Right-click the icon for these options:
 
