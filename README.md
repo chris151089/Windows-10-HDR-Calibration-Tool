@@ -46,6 +46,16 @@ Die Sättigung lässt sich nur gegen etwas Bekanntes einstellen. Dazu `HDR-Refer
 
 Der Abgleich ist nur so genau wie das Handydisplay. Ohne Referenz 100 % lassen.
 
+### Gamma-Automatik
+
+`Windows10HdrCalibrationTool.exe --automatik` (oder der Knopf „Gamma-Automatik“) startet ein Symbol neben der Uhr.
+Es pausiert die Gamma-Korrektur, solange auf einem HDR-Bildschirm ein Programm im Vollbild läuft, und schaltet sie danach wieder ein.
+
+- „Gamma behalten bei“ im Rechtsklick-Menü legt Ausnahmen fest, zum Beispiel Spiele ohne HDR.
+- „Mit Windows starten“ trägt das Programm in den Autostart des Benutzers ein (standardmäßig aus).
+- Ob ein Programm HDR ausgibt, ist nicht erkennbar; es zählt nur das Vollbild. Videos in einem Fenster werden nicht erkannt.
+- Das Programm liest nur Fenstergröße und Programmname und greift nicht in andere Programme ein.
+
 ## Entfernen
 
 Programm starten und „Kalibrierung entfernen“ wählen. Das Profil bitte nicht von Hand löschen:

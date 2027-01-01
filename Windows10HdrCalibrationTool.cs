@@ -277,6 +277,9 @@ static class IccProfile
 
     public static byte[] Build(string title, float[] prim, double min, double max, double fullFrame, double sat, double gammaWhite, double gamma, float[] original)
     {
+        // Auf die Genauigkeit des Profils runden, damit Zuruecklesen und Neuschreiben dasselbe ergibt.
+        sat = Math.Round(sat * 65536) / 65536;
+        gamma = Math.Round(gamma * 65536) / 65536;
         // Windows schneidet die Koordinaten auf 1/1024 ab; etwas aufrunden, damit sie gleich bleiben.
         prim = Array.ConvertAll(prim, delegate(float v) { return v + 0.0004f; });
         // Primaerfarben so skalieren, dass ihre Summe den Weisspunkt (Y=1) ergibt.
@@ -356,8 +359,21 @@ static class IccProfile
     }
 
     // 0-10: gemeldete Werte vor der Kalibrierung, 11: SDR-Weiss davor, 12: gesetztes SDR-Weiss,
-    // 13: SDR-Weiss der Gamma-Korrektur (0 = aus), 14: Gammawert. Aeltere Profile enthalten nur 0-10 oder 0-13 (Gamma 2,2).
-    public const int OriginalCount = 15;
+    // 13: SDR-Weiss der Gamma-Korrektur (0 = aus), 14: Gammawert,
+    // 15: 1 = Gamma von der Automatik pausiert. Aeltere Profile enthalten nur 0-10 oder 0-13 (Gamma 2,2).
+    public const int OriginalCount = 16;
+    public static int LutSize(byte[] f) { return I32(f, FindTag(f, "MHC2") + 8); }
+
+    // Gleiches Profil mit pausierter oder wieder aktiver Gamma-Korrektur.
+    public static byte[] WithPause(byte[] f, string title, bool paused)
+    {
+        float[] o = ReadOriginal(f);
+        o[15] = paused ? 1 : 0;
+        int m = FindTag(f, "MHC2");
+        return Build(title, o, I32(f, m + 12) / 65536.0 - 0.00005, I32(f, m + 16) / 65536.0, I32(f, FindTag(f, "lumi") + 12) / 65536.0,
+                     ReadSaturation(f), paused ? 0 : o[13], o[14], o);
+    }
+
     public static float[] ReadOriginal(byte[] f)
     {
         int n = I32(f, 128);
@@ -496,6 +512,7 @@ static class ProfileStore
         o[12] = (float)(desktop > 0 ? desktop : before);
         o[13] = gamma > 0 ? o[12] : 0;
         o[14] = (float)gamma;
+        o[15] = 0;
         try { return Install(d, o, min, max, fullFrame, sat); }
         catch
         {
@@ -511,7 +528,7 @@ static class ProfileStore
         float[] o = Original(d);
         // Desktop-Helligkeit nur zuruecksetzen, wenn sie seitdem nicht von Hand geaendert wurde.
         if (o[11] > 0 && o[12] > 0 && Math.Abs(d.GetSdrWhite() - o[12]) < 0.5) d.SetSdrWhite(o[11]);
-        o[13] = o[14] = 0;
+        o[13] = o[14] = o[15] = 0;
         string neutral = Install(d, o, o[8], o[9], o[10], 1);
         DisplayInfo now = WaitFor(d.Device, o[9], o[10]);
         Remove(d, neutral);
@@ -522,8 +539,16 @@ static class ProfileStore
 
     static string Install(DisplayInfo d, float[] original, double min, double max, double fullFrame, double sat)
     {
-        string name = Prefix + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss-fff") + ".icm";
+        string name = NewName();
         return InstallFile(d, name, IccProfile.Build(Path.GetFileNameWithoutExtension(name), original, min, max, fullFrame, sat, original[13], original[14], original));
+    }
+
+    static string NewName() { return Prefix + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss-fff") + ".icm"; }
+
+    public static void SetPaused(DisplayInfo d, byte[] profile, bool paused)
+    {
+        string name = NewName();
+        InstallFile(d, name, IccProfile.WithPause(profile, Path.GetFileNameWithoutExtension(name), paused));
     }
 
     public static string InstallFile(DisplayInfo d, string name, byte[] content)
@@ -829,7 +854,7 @@ class Wizard
     readonly int startPercent;
     public string Result = "";
     public bool ResultOk;
-    public Action Close, SwitchDisplay, Save, RemoveProfile;
+    public Action Close, SwitchDisplay, Save, RemoveProfile, StartAuto;
     public bool HasOwnProfile, MoreDisplays;
     public bool Dirty = true;
 
@@ -856,8 +881,8 @@ class Wizard
         OldSat = IccProfile.ReadSaturation(profile);
         SatPercent = Clamp(Page.Color, OldSat * 100);
         float[] o = IccProfile.ReadOriginal(profile);
-        OldGammaWhite = o == null ? 0 : o[13];
-        Gamma = OldGammaWhite > 0;
+        Gamma = o != null && o[13] > 0;
+        OldGammaWhite = Gamma && o[15] <= 0 ? o[13] : 0;
         if (Gamma)
         {
             OldGamma = o[14];
@@ -1153,6 +1178,7 @@ class Wizard
             int bx = x + AddButton(g, u, txt, "Starten", x, by, 170, true, Next) + step;
             if (HasOwnProfile) bx += AddButton(g, u, txt, "Nur Desktop", bx, by, 170, false, delegate { Go(Page.Desktop); }) + step;
             if (HasOwnProfile) bx += AddButton(g, u, txt, "Kalibrierung entfernen", bx, by, 270, false, RemoveProfile) + step;
+            if (HasOwnProfile && Gamma && !GammaWatcher.Running) bx += AddButton(g, u, txt, "Gamma-Automatik", bx, by, 220, false, StartAuto) + step;
             if (MoreDisplays) bx += AddButton(g, u, txt, "Anderer Bildschirm", bx, by, 240, false, SwitchDisplay) + step;
             AddButton(g, u, txt, "Beenden", bx, by, 150, false, Close);
         }
@@ -1162,7 +1188,11 @@ class Wizard
             bx += AddButton(g, u, txt, "Zurück", bx, by, 150, false, Back) + step;
             AddButton(g, u, txt, "Verwerfen", bx, by, 160, false, Close);
         }
-        else AddButton(g, u, txt, "Schließen", x, by, 170, true, Close);
+        else
+        {
+            int bx = x + AddButton(g, u, txt, "Schließen", x, by, 170, true, Close) + step;
+            if (OldGammaWhite > 0 && !GammaWatcher.Running) AddButton(g, u, txt, "Gamma-Automatik starten", bx, by, 300, false, StartAuto);
+        }
     }
 
     int AddButton(Graphics g, float u, Font f, string text, int x, int y, int w, bool primary, Action run)
@@ -1221,6 +1251,19 @@ class MainForm : Form
         wiz.Close = Close;
         wiz.SwitchDisplay = delegate { Guard(delegate { Open((index + 1) % displays.Count); }); };
         wiz.Save = delegate { Guard(Save); };
+        wiz.StartAuto = delegate
+        {
+            Guard(delegate
+            {
+                Process.Start(Application.ExecutablePath, GammaWatcher.Argument);
+                wiz.ResultOk = true;
+                wiz.Result = "Die Gamma-Automatik läuft jetzt als Symbol neben der Uhr, sobald dieses Fenster geschlossen ist.\n\n" +
+                    "Sie schaltet die Gamma-Korrektur ab, solange ein Spiel oder Film im Vollbild läuft. Ein Rechtsklick auf das Symbol zeigt " +
+                    "die Ausnahmen und den Start mit Windows.";
+                GammaWatcher.Running = true;
+                wiz.Go(Wizard.Page.Done);
+            });
+        };
         wiz.RemoveProfile = delegate { Guard(RemoveProfile); };
     }
 
@@ -1296,6 +1339,310 @@ class MainForm : Form
     }
 }
 
+// ---------------------------------------------------------------- Gamma-Automatik
+
+// Pausiert die Gamma-Korrektur, solange auf einem HDR-Bildschirm ein Vollbildprogramm laeuft.
+// Der Zustand steht im Profil selbst, deshalb stimmt er auch nach einem Absturz oder neuer Kalibrierung.
+class GammaWatcher
+{
+    public const string Argument = "--automatik", InstanceName = "HdrKalibrierung.Automatik", BusyName = "HdrKalibrierung.Fenster";
+    public static bool Running;
+
+    class State
+    {
+        public IntPtr Window;
+        public string App;
+        public bool Want;
+        public DateTime Since, RetryAt;
+    }
+
+    public Func<IntPtr> Foreground = GetForegroundWindow;
+    public readonly SortedSet<string> Exceptions = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+    public readonly List<string> Recent = new List<string>();
+    public bool Enabled = true, Refresh = true, IgnoreBusy;
+    public string Status = "";
+    public bool Paused;
+
+    readonly Dictionary<string, State> states = new Dictionary<string, State>();
+    List<DisplayInfo> displays = new List<DisplayInfo>();
+    DateTime refreshed;
+    IntPtr lastForeground;
+
+    public static bool Exists(string mutex)
+    {
+        Mutex m;
+        if (!Mutex.TryOpenExisting(mutex, out m)) return false;
+        m.Dispose();
+        return true;
+    }
+
+    public void Tick()
+    {
+        // Solange Kalibrierung oder Selbsttest offen sind, nichts umschalten.
+        if (!IgnoreBusy && Exists(BusyName)) { Refresh = true; return; }
+        DateTime now = DateTime.UtcNow;
+        IntPtr fg = Foreground();
+        if (Refresh || fg != lastForeground || (now - refreshed).TotalSeconds > 60)
+        {
+            displays = DisplayInfo.List().FindAll(delegate(DisplayInfo d) { return d.Hdr; });
+            Refresh = false; refreshed = now; lastForeground = fg;
+        }
+        string status = displays.Count == 0 ? "HDR ist ausgeschaltet" : "Keine Gamma-Korrektur gespeichert";
+        bool anyPaused = false;
+        foreach (DisplayInfo d in displays)
+        {
+            State st;
+            if (!states.TryGetValue(d.Device, out st)) states[d.Device] = st = new State();
+            bool want = Enabled && FindFullscreen(d, st, fg) && !Exceptions.Contains(st.App);
+            if (want != st.Want) { st.Want = want; st.Since = now; }
+
+            byte[] profile = ProfileStore.ActiveBytes(d);
+            float[] o = profile == null ? null : IccProfile.ReadOriginal(profile);
+            if (o == null || o[13] <= 0) continue;
+            bool paused = o[15] > 0;
+            // Kurz warten, damit Alt+Tab und Startfenster kein Flackern ausloesen.
+            if (paused != want && (now - st.Since).TotalSeconds >= (want ? 1 : 1.5) && now >= st.RetryAt)
+            {
+                try { ProfileStore.SetPaused(d, profile, want); paused = want; }
+                catch (Exception ex) { st.RetryAt = now.AddSeconds(30); Status = ex.Message; return; }
+            }
+            anyPaused |= paused;
+            if (paused) status = "Gamma pausiert" + (st.App == null ? "" : ": " + st.App);
+            else if (!anyPaused) status = "Gamma aktiv (" + o[14].ToString("0.00", CultureInfo.GetCultureInfo("de-DE")) + ")";
+        }
+        Paused = anyPaused;
+        Status = status;
+    }
+
+    // Beim Beenden die Korrektur wieder einschalten.
+    public void Resume()
+    {
+        foreach (DisplayInfo d in DisplayInfo.List())
+        {
+            byte[] f = d.Hdr ? ProfileStore.ActiveBytes(d) : null;
+            float[] o = f == null ? null : IccProfile.ReadOriginal(f);
+            if (o != null && o[13] > 0 && o[15] > 0) ProfileStore.SetPaused(d, f, false);
+        }
+    }
+
+    bool FindFullscreen(DisplayInfo d, State st, IntPtr fg)
+    {
+        string device = MonitorOf(fg);
+        // Liegt der Fokus auf einem anderen Bildschirm, zaehlt das zuletzt erkannte Vollbildfenster weiter.
+        IntPtr window = device == d.Device ? fg : st.Window;
+        if (!Covers(window, d))
+        {
+            if (device == d.Device || st.Window != IntPtr.Zero) st.Window = IntPtr.Zero;
+            return false;
+        }
+        if (window != st.Window || st.App == null)
+        {
+            st.Window = window;
+            st.App = AppName(window);
+            Recent.RemoveAll(delegate(string a) { return string.Equals(a, st.App, StringComparison.OrdinalIgnoreCase); });
+            Recent.Insert(0, st.App);
+            if (Recent.Count > 8) Recent.RemoveAt(8);
+        }
+        return true;
+    }
+
+    public static bool Covers(IntPtr w, DisplayInfo d)
+    {
+        if (w == IntPtr.Zero || !IsWindowVisible(w) || IsIconic(w) || MonitorOf(w) != d.Device) return false;
+        var name = new StringBuilder(128);
+        GetClassNameW(w, name, 128);
+        switch (name.ToString())
+        {
+            case "Progman": case "WorkerW": case "Shell_TrayWnd": case "MultitaskingViewFrame":
+            case "ForegroundStaging": case "XamlExplorerHostIslandWindow": case "Windows.UI.Core.CoreWindow": return false;
+        }
+        // Maximierte normale Fenster sind bei ausgeblendeter Taskleiste auch bildschirmgross.
+        const int caption = 0x00C00000;
+        if ((GetWindowLongW(w, -16) & caption) == caption && IsZoomed(w)) return false;
+        Rect r;
+        return GetWindowRect(w, out r) && r.L <= d.Bounds.Left && r.T <= d.Bounds.Top && r.R >= d.Bounds.Right && r.B >= d.Bounds.Bottom;
+    }
+
+    static string MonitorOf(IntPtr w)
+    {
+        if (w == IntPtr.Zero) return null;
+        var mi = new MonitorInfo();
+        mi.Size = Marshal.SizeOf(typeof(MonitorInfo));
+        return GetMonitorInfoW(MonitorFromWindow(w, 2), ref mi) ? mi.Device : null;
+    }
+
+    static string AppName(IntPtr w)
+    {
+        uint pid;
+        GetWindowThreadProcessId(w, out pid);
+        string app = ProcessName(pid);
+        if (!string.Equals(app, "ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase)) return app;
+        // Store-Apps: das eigentliche Programm besitzt ein untergeordnetes Fenster.
+        EnumChildWindows(w, delegate(IntPtr c, IntPtr x)
+        {
+            uint child;
+            GetWindowThreadProcessId(c, out child);
+            if (child == pid) return true;
+            app = ProcessName(child);
+            return false;
+        }, IntPtr.Zero);
+        return app;
+    }
+    static string ProcessName(uint pid)
+    {
+        IntPtr h = OpenProcess(0x1000, false, pid); // nur PROCESS_QUERY_LIMITED_INFORMATION
+        if (h == IntPtr.Zero) return "Unbekanntes Programm";
+        var sb = new StringBuilder(1024);
+        uint n = 1024;
+        bool ok = QueryFullProcessImageNameW(h, 0, sb, ref n);
+        CloseHandle(h);
+        return ok ? Path.GetFileName(sb.ToString()) : "Unbekanntes Programm";
+    }
+
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MonitorInfo
+    {
+        public int Size; public Rect Monitor, Work; public int Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
+    }
+    delegate bool EnumProc(IntPtr w, IntPtr x);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr w);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr w);
+    [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr w, int i);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr w, out Rect r);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr w, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr w, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfoW(IntPtr m, ref MonitorInfo i);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr w, EnumProc f, IntPtr x);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr h, uint f, StringBuilder s, ref uint n);
+}
+
+// Symbol neben der Uhr.
+class TrayApp : ApplicationContext
+{
+    const string Key = @"Software\Windows10HdrCalibrationTool", RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "Windows10HdrCalibrationTool";
+    readonly GammaWatcher watcher = new GammaWatcher();
+    readonly NotifyIcon icon = new NotifyIcon();
+    readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 500 };
+    readonly Icon on = MakeIcon(Color.FromArgb(76, 160, 255)), off = MakeIcon(Color.FromArgb(130, 130, 135));
+
+    public TrayApp()
+    {
+        using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Key))
+        {
+            var list = k == null ? null : k.GetValue("Ausnahmen") as string[];
+            if (list != null) watcher.Exceptions.UnionWith(list);
+        }
+        icon.Icon = on;
+        icon.Text = "HDR-Gamma-Automatik";
+        icon.ContextMenuStrip = new ContextMenuStrip();
+        icon.ContextMenuStrip.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e) { BuildMenu(); e.Cancel = false; };
+        icon.Visible = true;
+        icon.ShowBalloonTip(5000, "Gamma-Automatik läuft", "Rechtsklick auf das Symbol zeigt Ausnahmen und Einstellungen.", ToolTipIcon.None);
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += delegate { watcher.Refresh = true; };
+        Microsoft.Win32.SystemEvents.SessionEnding += delegate { Stop(); };
+        timer.Tick += delegate { Tick(); };
+        timer.Start();
+    }
+
+    void Tick()
+    {
+        try { watcher.Tick(); }
+        catch (Exception ex) { watcher.Status = ex.Message; watcher.Refresh = true; }
+        icon.Icon = watcher.Paused ? off : on;
+        string t = "HDR: " + watcher.Status;
+        icon.Text = t.Length > 63 ? t.Substring(0, 62) + "…" : t;
+    }
+
+    void BuildMenu()
+    {
+        ToolStripItemCollection m = icon.ContextMenuStrip.Items;
+        m.Clear();
+        m.Add(new ToolStripMenuItem(watcher.Status) { Enabled = false });
+        m.Add(new ToolStripSeparator());
+        m.Add(new ToolStripMenuItem("Automatik aktiv", null, delegate { watcher.Enabled = !watcher.Enabled; }) { Checked = watcher.Enabled });
+
+        var keep = new ToolStripMenuItem("Gamma behalten bei");
+        var apps = new SortedSet<string>(watcher.Exceptions, StringComparer.OrdinalIgnoreCase);
+        apps.UnionWith(watcher.Recent);
+        foreach (string a in apps)
+        {
+            string app = a;
+            keep.DropDownItems.Add(new ToolStripMenuItem(app.Replace("&", "&&"), null, delegate { Toggle(app); }) { Checked = watcher.Exceptions.Contains(app) });
+        }
+        if (apps.Count == 0) keep.DropDownItems.Add(new ToolStripMenuItem("Noch kein Vollbildprogramm erkannt") { Enabled = false });
+        keep.DropDownItems.Add(new ToolStripSeparator());
+        keep.DropDownItems.Add(new ToolStripMenuItem("Programm auswählen…", null, delegate { Browse(); }));
+        m.Add(keep);
+
+        m.Add(new ToolStripMenuItem("Mit Windows starten", null, delegate { SetAutostart(!Autostart); }) { Checked = Autostart });
+        m.Add(new ToolStripMenuItem("Kalibrierung öffnen", null, delegate { Process.Start(Application.ExecutablePath); }));
+        m.Add(new ToolStripSeparator());
+        m.Add(new ToolStripMenuItem("Beenden", null, delegate { Stop(); ExitThread(); }));
+    }
+
+    void Toggle(string app)
+    {
+        if (!watcher.Exceptions.Remove(app)) watcher.Exceptions.Add(app);
+        using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Key))
+        {
+            var list = new string[watcher.Exceptions.Count];
+            watcher.Exceptions.CopyTo(list);
+            k.SetValue("Ausnahmen", list, Microsoft.Win32.RegistryValueKind.MultiString);
+        }
+    }
+
+    void Browse()
+    {
+        using (var f = new OpenFileDialog { Filter = "Programme (*.exe)|*.exe", Title = "Bei diesem Programm die Gamma-Korrektur behalten" })
+            if (f.ShowDialog() == DialogResult.OK && !watcher.Exceptions.Contains(Path.GetFileName(f.FileName))) Toggle(Path.GetFileName(f.FileName));
+    }
+
+    static string RunCommand { get { return "\"" + Application.ExecutablePath + "\" " + GammaWatcher.Argument; } }
+    static bool Autostart
+    {
+        get
+        {
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey))
+                return k != null && string.Equals(k.GetValue(RunName) as string, RunCommand, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+    static void SetAutostart(bool enable)
+    {
+        using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey))
+            if (enable) k.SetValue(RunName, RunCommand); else k.DeleteValue(RunName, false);
+    }
+
+    void Stop()
+    {
+        timer.Stop();
+        try { if (!GammaWatcher.Exists(GammaWatcher.BusyName)) watcher.Resume(); } catch (Exception) { } // naechster Start holt es nach
+        icon.Visible = false;
+    }
+
+    static Icon MakeIcon(Color c)
+    {
+        using (var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb))
+        {
+            using (Graphics g = Graphics.FromImage(bmp))
+            using (var b = new SolidBrush(c))
+            using (var pen = new Pen(c, 3))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.DrawEllipse(pen, 3, 3, 26, 26);
+                g.FillPie(b, 3, 3, 26, 26, 90, 180);
+            }
+            return Icon.FromHandle(bmp.GetHicon());
+        }
+    }
+}
+
 // ---------------------------------------------------------------- Start und Tests
 
 static class Program
@@ -1308,8 +1655,20 @@ static class Program
     {
         SetProcessDpiAwarenessContext(new IntPtr(-4)); // Per-Monitor V2
         if (args.Length == 2 && args[0] == "--bilder") { Images(args[1]); return 0; }
-        if (args.Length == 2 && args[0] == "--selbsttest") return SelfTest(args[1]);
         Application.EnableVisualStyles();
+        if (args.Length == 2 && args[0] == "--selbsttest")
+            using (new Mutex(false, GammaWatcher.BusyName)) return SelfTest(args[1]);
+        if (args.Length == 1 && args[0] == GammaWatcher.Argument)
+        {
+            bool first;
+            using (new Mutex(false, GammaWatcher.InstanceName, out first))
+            {
+                if (!first || !ProfileStore.Supported()) return 1;
+                Application.Run(new TrayApp());
+                return 0;
+            }
+        }
+        GammaWatcher.Running = GammaWatcher.Exists(GammaWatcher.InstanceName);
         try
         {
             if (!ProfileStore.Supported())
@@ -1322,7 +1681,7 @@ static class Program
                     Process.Start("ms-settings:display");
                 return 1;
             }
-            Application.Run(new MainForm(hdr));
+            using (new Mutex(false, GammaWatcher.BusyName)) Application.Run(new MainForm(hdr));
             return 0;
         }
         catch (Exception ex)
@@ -1443,6 +1802,54 @@ static class Program
             string.Join(" ", Array.ConvertAll(d.Prim, delegate(float f) { return f.ToString("0.000", CultureInfo.InvariantCulture); })));
     }
 
+    // Spielt Vollbild, Ausnahme und maximiertes Fenster mit einem eigenen schwarzen Fenster durch.
+    static void TestWatcher(DisplayInfo d, byte[] before, Action<bool, string> check)
+    {
+        using (var form = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, AutoScaleMode = AutoScaleMode.None,
+                                     BackColor = Color.Black, Text = "Selbsttest", ShowInTaskbar = false })
+        {
+            form.Bounds = d.Bounds;
+            form.Show();
+            bool desktop = false;
+            var w = new GammaWatcher { IgnoreBusy = true };
+            w.Foreground = delegate { return desktop ? IntPtr.Zero : form.Handle; };
+            Func<double, byte[]> run = delegate(double seconds)
+            {
+                DateTime end = DateTime.UtcNow.AddSeconds(seconds);
+                while (DateTime.UtcNow < end) { Application.DoEvents(); w.Tick(); Thread.Sleep(100); }
+                return ProfileStore.ActiveBytes(d);
+            };
+            byte[] f = run(0.5);
+            check(IccProfile.LutSize(f) == 4096, "Automatik wartet kurz, bevor sie umschaltet.");
+            f = run(1.2);
+            check(IccProfile.LutSize(f) == 2 && IccProfile.ReadOriginal(f)[15] == 1 && w.Paused, "Vollbild pausiert das Gamma (" + w.Status + ").");
+            check(ProfileStore.Matches(DisplayInfo.Find(d.Device), 1234, 567) && Math.Abs(IccProfile.ReadSaturation(f) - 1.1) < 0.001,
+                  "Helligkeit und Sättigung bleiben beim Pausieren gleich.");
+            w.Exceptions.Add(Path.GetFileName(Application.ExecutablePath));
+            f = run(2);
+            check(IccProfile.LutSize(f) == 4096, "Ausnahme behält das Gamma im Vollbild.");
+            w.Exceptions.Clear();
+            run(1.5);
+            form.Hide();
+            f = run(2);
+            // Kopf (Datum) und Titel unterscheiden sich, die Korrekturdaten muessen gleich sein.
+            int a = Find(before), b = Find(f);
+            bool same = before.Length == f.Length && a == b;
+            for (int i = a; same && i < f.Length; i++) same = before[i] == f[i];
+            check(same && !w.Paused, "Nach dem Vollbild ist das Gamma unverändert zurück.");
+            form.FormBorderStyle = FormBorderStyle.Sizable;
+            form.WindowState = FormWindowState.Maximized;
+            form.Show();
+            check(!GammaWatcher.Covers(form.Handle, d), "Maximiertes Fenster gilt nicht als Vollbild.");
+        }
+    }
+    static int Find(byte[] f)
+    {
+        for (int i = 132 + 12 * 16; i < f.Length - 4; i++)
+            if (f[i] == 'M' && f[i + 1] == 'H' && f[i + 2] == 'C' && f[i + 3] == '2') return i;
+        return -1;
+    }
+
     // Installiert kurz ein Testprofil, prueft, ob Windows die Werte uebernimmt, und macht alles rueckgaengig.
     // Eine vorhandene eigene Kalibrierung wird danach unveraendert wieder installiert.
     static int SelfTest(string file)
@@ -1478,6 +1885,7 @@ static class Program
                 check(back != null && Math.Abs(IccProfile.ReadSaturation(back) - 1.1) < 0.001
                       && Math.Abs(IccProfile.ReadOriginal(back)[13] - testWhite) < 0.5
                       && Math.Abs(IccProfile.ReadOriginal(back)[14] - 2.4) < 0.001, "Sättigung und Gamma stehen im aktiven Profil.");
+                TestWatcher(d, back, check);
             }
             finally
             {
