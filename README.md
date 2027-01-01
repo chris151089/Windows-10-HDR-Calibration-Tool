@@ -5,12 +5,17 @@ Eine einzelne EXE ohne weitere Abhängigkeiten. Die Oberfläche ist deutsch.
 
 ## Was es macht
 
-In vier Schritten werden mit HDR-Testbildern ermittelt:
+In sechs Schritten mit eigenen Testbildern:
 
 1. Schwarzwert
 2. Spitzenhelligkeit auf kleiner Fläche (10 %)
 3. Helligkeit im Vollbild
 4. Farbsättigung (optional, 80–150 %)
+5. Desktop-Helligkeit: derselbe Wert wie „Helligkeitsbalance für SDR-Inhalte“ in Windows
+6. Desktop-Gamma (optional, standardmäßig aus): Gamma 2,2 statt der sRGB-Kurve
+
+Sättigung und Gamma wirken auf das ganze Bild, auch auf HDR-Spiele und HDR-Filme.
+Die Gamma-Korrektur gilt für die eingestellte Desktop-Helligkeit. Wird diese später in Windows geändert, über „Nur Desktop“ neu speichern.
 
 Das Ergebnis wird als ICC-Profil mit `MHC2`-Tag installiert und dem Bildschirm als HDR-Profil zugeordnet.
 Nach dem Speichern liest das Programm die Werte aus DXGI zurück und zeigt an, ob Windows sie übernommen hat.
@@ -21,6 +26,7 @@ Nach dem Speichern liest das Programm die Werte aus DXGI zurück und zeigt an, o
 - Bildschirm und Grafikkarte mit eingeschaltetem HDR
 
 Microsoft dokumentiert die verwendeten `ColorProfile…`-Funktionen erst ab Build 20348. In Windows 10 22H2 (19045) sind sie vorhanden.
+Für das Setzen der Desktop-Helligkeit gibt es in Windows 10 keine dokumentierte Funktion; das Programm nutzt den undokumentierten `DisplayConfigSetDeviceInfo`-Typ `0xFFFFFFEE`.
 
 ## Bauen und starten
 
@@ -38,4 +44,4 @@ Windows behält die zuletzt geladenen Werte sonst bei. Das Programm lädt deshal
 ## Tests
 
 - `Windows10HdrCalibrationTool.exe --bilder <Ordner>` rendert alle Seiten unsichtbar und schreibt PNGs und Messwerte.
-- `Windows10HdrCalibrationTool.exe --selbsttest <Datei>` installiert kurz ein Testprofil, prüft, ob Windows die Werte übernimmt, und entfernt es wieder.
+- `Windows10HdrCalibrationTool.exe --selbsttest <Datei>` installiert kurz ein Testprofil, prüft, ob Windows die Werte übernimmt, und entfernt es wieder. Eine vorhandene Kalibrierung wird danach wiederhergestellt.
