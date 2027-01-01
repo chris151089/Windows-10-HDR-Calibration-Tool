@@ -223,18 +223,18 @@ static class IccProfile
             0, k * 1.08906, s, 0 };
     }
 
-    // Gamma-Korrektur auf dem PQ-Signal: bis SDR-Weiss wird die sRGB-Kurve durch Gamma 2,2 ersetzt.
-    public static double GammaCurve(double e, double white)
+    // Gamma-Korrektur auf dem PQ-Signal: bis SDR-Weiss wird die sRGB-Kurve durch das gewaehlte Gamma ersetzt.
+    public static double GammaCurve(double e, double white, double gamma)
     {
         double n = Pq.ToNits(e);
         if (e <= 0 || n >= white) return e;
         double v = n / white;
         double signal = v <= 0.0031308 ? v * 12.92 : 1.055 * Math.Pow(v, 1 / 2.4) - 0.055;
-        return Pq.FromNits(white * Math.Pow(signal, 2.2));
+        return Pq.FromNits(white * Math.Pow(signal, gamma));
     }
 
     // gammaWhite: SDR-Weiss in nits oder 0 ohne Gamma-Korrektur.
-    static byte[] Mhc2(double min, double max, double sat, double gammaWhite)
+    static byte[] Mhc2(double min, double max, double sat, double gammaWhite, double gamma)
     {
         var b = new List<byte>();
         uint n = gammaWhite > 0 ? 4096u : 2u;
@@ -250,7 +250,7 @@ static class IccProfile
             for (int i = 0; i < n; i++)
             {
                 double e = i / (double)(n - 1);
-                Fix(b, gammaWhite > 0 ? GammaCurve(e, gammaWhite) : e);
+                Fix(b, gammaWhite > 0 ? GammaCurve(e, gammaWhite, gamma) : e);
             }
         }
         return b.ToArray();
@@ -275,7 +275,7 @@ static class IccProfile
              + m[0, 2] * (m[1, 0] * m[2, 1] - m[1, 1] * m[2, 0]);
     }
 
-    public static byte[] Build(string title, float[] prim, double min, double max, double fullFrame, double sat, double gammaWhite, float[] original)
+    public static byte[] Build(string title, float[] prim, double min, double max, double fullFrame, double sat, double gammaWhite, double gamma, float[] original)
     {
         // Windows schneidet die Koordinaten auf 1/1024 ab; etwas aufrunden, damit sie gleich bleiben.
         prim = Array.ConvertAll(prim, delegate(float v) { return v + 0.0004f; });
@@ -299,7 +299,7 @@ static class IccProfile
         for (int c = 0; c < 3; c++) add(names[c], Xyz(m[0, c] * k[c], m[1, c] * k[c], m[2, c] * k[c]));
         add("rTRC", Gamma22()); add("gTRC", Gamma22()); add("bTRC", Gamma22());
         add("lumi", Xyz(0, fullFrame, 0));
-        add("MHC2", Mhc2(min, max, sat, gammaWhite));
+        add("MHC2", Mhc2(min, max, sat, gammaWhite, gamma));
         if (original != null)
         {
             var o = new List<byte>();
@@ -356,8 +356,8 @@ static class IccProfile
     }
 
     // 0-10: gemeldete Werte vor der Kalibrierung, 11: SDR-Weiss davor, 12: gesetztes SDR-Weiss,
-    // 13: SDR-Weiss der Gamma-Korrektur (0 = aus). Aeltere Profile enthalten nur 0-10.
-    public const int OriginalCount = 14;
+    // 13: SDR-Weiss der Gamma-Korrektur (0 = aus), 14: Gammawert. Aeltere Profile enthalten nur 0-10 oder 0-13 (Gamma 2,2).
+    public const int OriginalCount = 15;
     public static float[] ReadOriginal(byte[] f)
     {
         int n = I32(f, 128);
@@ -368,6 +368,7 @@ static class IccProfile
             int tag = I32(f, e + 4), count = Math.Min(OriginalCount, (I32(f, e + 8) - 8) / 4);
             var v = new float[OriginalCount];
             for (int k = 0; k < count; k++) v[k] = I32(f, tag + 8 + k * 4) / 65536f;
+            if (v[13] > 0 && v[14] <= 0) v[14] = 2.2f;
             return v;
         }
         return null;
@@ -485,15 +486,16 @@ static class ProfileStore
         return v;
     }
 
-    // desktop: SDR-Weiss in nits (0 = nicht aendern); gamma: Korrektur auf Gamma 2,2.
-    public static string Apply(DisplayInfo d, double min, double max, double fullFrame, double sat, double desktop, bool gamma)
+    // desktop: SDR-Weiss in nits (0 = nicht aendern); gamma: Zielwert der Korrektur (0 = aus).
+    public static string Apply(DisplayInfo d, double min, double max, double fullFrame, double sat, double desktop, double gamma)
     {
         float[] o = Original(d);
         double before = d.GetSdrWhite();
         bool change = desktop > 0 && Math.Abs(desktop - before) > 0.5;
         if (change) d.SetSdrWhite(desktop);
         o[12] = (float)(desktop > 0 ? desktop : before);
-        o[13] = gamma ? o[12] : 0;
+        o[13] = gamma > 0 ? o[12] : 0;
+        o[14] = (float)gamma;
         try { return Install(d, o, min, max, fullFrame, sat); }
         catch
         {
@@ -509,7 +511,7 @@ static class ProfileStore
         float[] o = Original(d);
         // Desktop-Helligkeit nur zuruecksetzen, wenn sie seitdem nicht von Hand geaendert wurde.
         if (o[11] > 0 && o[12] > 0 && Math.Abs(d.GetSdrWhite() - o[12]) < 0.5) d.SetSdrWhite(o[11]);
-        o[13] = 0;
+        o[13] = o[14] = 0;
         string neutral = Install(d, o, o[8], o[9], o[10], 1);
         DisplayInfo now = WaitFor(d.Device, o[9], o[10]);
         Remove(d, neutral);
@@ -521,7 +523,7 @@ static class ProfileStore
     static string Install(DisplayInfo d, float[] original, double min, double max, double fullFrame, double sat)
     {
         string name = Prefix + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss-fff") + ".icm";
-        return InstallFile(d, name, IccProfile.Build(Path.GetFileNameWithoutExtension(name), original, min, max, fullFrame, sat, original[13], original));
+        return InstallFile(d, name, IccProfile.Build(Path.GetFileNameWithoutExtension(name), original, min, max, fullFrame, sat, original[13], original[14], original));
     }
 
     public static string InstallFile(DisplayInfo d, string name, byte[] content)
@@ -583,7 +585,7 @@ static class ProfileStore
 class Renderer : IDisposable
 {
     const string Hlsl = @"
-cbuffer C : register(b0) { float mode, level, sat, uiNits; float2 size; float oldSat, white, gamma, oldWhite; float inset, pad; };
+cbuffer C : register(b0) { float mode, level, sat, uiNits; float2 size; float oldSat, white, gamma, oldWhite; float inset, oldGamma; };
 Texture2D<float4> ui : register(t0);
 float4 vs(uint id : SV_VertexID) : SV_Position {
     return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1);
@@ -595,10 +597,10 @@ static const float3x3 to2020 = { .627404,.329283,.043313, .069097,.919540,.01136
 static const float3x3 to709 = { 1.660491,-.587641,-.072850, -.124550,1.132900,-.008349, -.018151,-.100579,1.118730 };
 float3 enc(float3 v) { return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(abs(v), 1 / 2.4) - 0.055; }
 // Gamma-Korrektur des Profils und ihre Umkehrung, je Kanal in BT.2020 bis SDR-Weiss w
-float3 curve(float3 c, float w, bool inverse) {
+float3 curve(float3 c, float w, float g, bool inverse) {
     c = mul(to2020, c);
     float3 v = abs(c) / w;
-    float3 r = inverse ? lin(pow(v, 1 / 2.2)) : pow(enc(v), 2.2);
+    float3 r = inverse ? lin(pow(v, 1 / g)) : pow(enc(v), g);
     return mul(to709, v >= 1 ? c : sign(c) * w * r);
 }
 bool checker(float2 p, float t) { float2 q = floor(p / t); return frac((q.x + q.y) * 0.5) > 0.25; }
@@ -629,7 +631,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
                 col = s[min(5, (int)(t.x * 6))];
             }
             nits = y < 0.9 ? white * lin(col) : 0;
-            if (y >= 0.45 && y < 0.9 && gamma > 0) nits = curve(nits, white, false);
+            if (y >= 0.45 && y < 0.9 && gamma > 0) nits = curve(nits, white, gamma, false);
         }
     }
     float4 u = ui.Load(int3(p, 0));
@@ -642,7 +644,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
     }
     else if (u.a > 0) nits = lin(u.rgb / u.a) * uiNits * u.a + nits * (1 - u.a);
     // Das aktive Profil wirkt auch auf dieses Bild: Gamma und Saettigung vorab herausrechnen.
-    if (oldWhite > 0) nits = curve(nits, oldWhite, true);
+    if (oldWhite > 0) nits = curve(nits, oldWhite, oldGamma, true);
     if (oldSat != 1) nits = satur(nits, 1 / oldSat);
     return float4(nits / 80, 1);              // scRGB: 1.0 = 80 nits
 }";
@@ -742,7 +744,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
     public void Render(Wizard z)
     {
         float[] c = { z.Mode, (float)z.Level, (float)z.Sat, (float)z.UiNits, w, h, (float)z.OldSat, (float)z.DesktopNits,
-                      z.Gamma ? 1 : 0, (float)z.OldGammaWhite, z.ShowOriginal ? 1 : 0, 0 };
+                      (float)z.GammaTarget, (float)z.OldGammaWhite, z.ShowOriginal ? 1 : 0, (float)z.OldGamma };
         GCHandle pin = GCHandle.Alloc(c, GCHandleType.Pinned);
         Com.Fn<UpdateRes>(ctx, 48)(ctx, cb, 0, IntPtr.Zero, pin.AddrOfPinnedObject(), 0, 0);
         pin.Free();
@@ -817,7 +819,9 @@ class Wizard
     public DisplayInfo Display;
     public readonly int W, H;
     public int BlackCode = 0, PeakCode, FullCode, SatPercent = 100; // Codes: 10-Bit-PQ
-    public double OldSat = 1, OldGammaWhite;
+    public double OldSat = 1, OldGammaWhite, OldGamma = 2.2;
+    public int GammaCode = 220;                // Hundertstel
+    public double GammaTarget { get { return Gamma ? GammaCode / 100.0 : 0; } }
     public int DesktopPercent;                 // wie der Regler in den Windows-Einstellungen
     public bool Gamma, ShowOriginal;
     string notice;
@@ -854,17 +858,21 @@ class Wizard
         float[] o = IccProfile.ReadOriginal(profile);
         OldGammaWhite = o == null ? 0 : o[13];
         Gamma = OldGammaWhite > 0;
+        if (Gamma)
+        {
+            OldGamma = o[14];
+            GammaCode = Clamp(Page.Gamma, OldGamma * 100);
+        }
     }
     static int Clamp(Page p, double v) { return Math.Max(CodeMin(p), Math.Min(CodeMax(p), (int)Math.Round(v))); }
 
-    static int CodeMin(Page p) { return p == Page.Black || p == Page.Desktop ? 0 : p == Page.Color ? 80 : (int)Math.Round(Pq.FromNits(100) * 1023); }
-    static int CodeMax(Page p) { return p == Page.Black ? (int)Math.Round(Pq.FromNits(1) * 1023) : p == Page.Color ? 150 : p == Page.Desktop ? 100 : 1023; }
-    public bool HasSlider { get { return Current >= Page.Black && Current <= Page.Desktop; } }
+    static int CodeMin(Page p) { return p == Page.Black || p == Page.Desktop ? 0 : p == Page.Gamma ? 180 : p == Page.Color ? 80 : (int)Math.Round(Pq.FromNits(100) * 1023); }
+    static int CodeMax(Page p) { return p == Page.Black ? (int)Math.Round(Pq.FromNits(1) * 1023) : p == Page.Color ? 150 : p == Page.Desktop ? 100 : p == Page.Gamma ? 260 : 1023; }
     public bool IsStep { get { return Current >= Page.Black && Current <= Page.Gamma; } }
 
     int Value
     {
-        get { return Current == Page.Black ? BlackCode : Current == Page.Peak ? PeakCode : Current == Page.Full ? FullCode : Current == Page.Desktop ? DesktopPercent : SatPercent; }
+        get { return Current == Page.Black ? BlackCode : Current == Page.Peak ? PeakCode : Current == Page.Full ? FullCode : Current == Page.Desktop ? DesktopPercent : Current == Page.Gamma ? GammaCode : SatPercent; }
         set
         {
             int v = Math.Max(CodeMin(Current), Math.Min(CodeMax(Current), value));
@@ -873,6 +881,7 @@ class Wizard
             else if (Current == Page.Peak) PeakCode = v;
             else if (Current == Page.Full) FullCode = v;
             else if (Current == Page.Desktop) DesktopPercent = v;
+            else if (Current == Page.Gamma) { GammaCode = v; Gamma = true; } // Ziehen schaltet ein
             else SatPercent = v;
             Dirty = true;
         }
@@ -898,8 +907,8 @@ class Wizard
     {
         int step = shift ? 10 : 1;
         if (k == Keys.Escape) Close();
-        else if (HasSlider && k == Keys.Left) Value -= step;
-        else if (HasSlider && k == Keys.Right) Value += step;
+        else if (IsStep && k == Keys.Left) Value -= step;
+        else if (IsStep && k == Keys.Right) Value += step;
         else if (Current == Page.Gamma && k == Keys.Space) ToggleGamma();
         else if (k == Keys.Back) Back();
         else if (k == Keys.Enter)
@@ -908,12 +917,12 @@ class Wizard
             if (b != null) b.Run();
         }
     }
-    public void Wheel(int delta) { if (HasSlider) Value += Math.Sign(delta) * 2; }
+    public void Wheel(int delta) { if (IsStep) Value += Math.Sign(delta) * 2; }
     public void Down(Point p)
     {
         foreach (Button b in buttons) if (b.R.Contains(p)) { b.Run(); return; }
         Rectangle hit = track; hit.Inflate(H / 50, H / 40);
-        if (HasSlider && hit.Contains(p)) { dragging = true; Move(p); }
+        if (IsStep && hit.Contains(p)) { dragging = true; Move(p); }
     }
     public void Up() { dragging = false; }
     public void Move(Point p)
@@ -1059,9 +1068,9 @@ class Wizard
         else if (Current == Page.Gamma)
         {
             title = "6/6  Desktop-Gamma (optional)";
-            hint = "Je Reihe: oben Windows-Standard, unten deine Einstellung. Macht ausgewaschene dunkle Töne satter, " +
-                   "verdunkelt sie aber auch in HDR-Spielen und HDR-Filmen.";
-            val = Gamma ? "Ein" : "Aus";
+            hint = "Je Reihe: oben Windows-Standard, unten deine Einstellung. Standard 2,2, heller Raum 2,0, dunkler Raum 2,4. " +
+                   "Wirkt auch in HDR-Spielen und HDR-Filmen.";
+            val = Gamma ? (GammaCode / 100.0).ToString("0.00", CultureInfo.GetCultureInfo("de-DE")) : "Aus";
         }
         else
         {
@@ -1077,20 +1086,15 @@ class Wizard
         }
         g.DrawString(hint, txt, Brushes.Silver, new RectangleF(x, panel.Y + 54 * u, iw, 58 * u));
 
-        if (HasSlider)
+        track = new Rectangle(x + (int)(8 * u), panel.Y + (int)(132 * u), iw - (int)(16 * u), (int)(6 * u));
+        float t = (Value - CodeMin(Current)) / (float)(CodeMax(Current) - CodeMin(Current));
+        using (var b = new SolidBrush(Color.FromArgb(90, 90, 95))) g.FillRectangle(b, track);
+        using (var b = new SolidBrush(Current == Page.Gamma && !Gamma ? Color.FromArgb(130, 130, 135) : Color.FromArgb(76, 160, 255)))
         {
-            track = new Rectangle(x + (int)(8 * u), panel.Y + (int)(132 * u), iw - (int)(16 * u), (int)(6 * u));
-            float t = (Value - CodeMin(Current)) / (float)(CodeMax(Current) - CodeMin(Current));
-            using (var b = new SolidBrush(Color.FromArgb(90, 90, 95))) g.FillRectangle(b, track);
-            using (var b = new SolidBrush(Color.FromArgb(76, 160, 255)))
-            {
-                g.FillRectangle(b, track.X, track.Y, track.Width * t, track.Height);
-                float r = 13 * u;
-                g.FillEllipse(b, track.X + track.Width * t - r, track.Y + track.Height / 2f - r, 2 * r, 2 * r);
-            }
+            g.FillRectangle(b, track.X, track.Y, track.Width * t, track.Height);
+            float r = 13 * u;
+            g.FillEllipse(b, track.X + track.Width * t - r, track.Y + track.Height / 2f - r, 2 * r, 2 * r);
         }
-        else AddButton(g, u, txt, Gamma ? "Gamma-Korrektur ausschalten" : "Gamma-Korrektur einschalten",
-                       x + iw / 2 - (int)(170 * u), panel.Y + (int)(114 * u), 340, false, ToggleGamma);
         int by = panel.Bottom - (int)(64 * u);
         AddButton(g, u, txt, "Zurück", x, by, 150, false, Back);
         AddButton(g, u, txt, "Weiter", x + iw - (int)(150 * u), by, 150, true, Next);
@@ -1100,8 +1104,11 @@ class Wizard
             AddButton(g, u, txt, ShowOriginal ? "100 % ausblenden" : "100 % einblenden", x + iw / 2 + (int)(10 * u), by, 280, false,
                       delegate { ShowOriginal = !ShowOriginal; Dirty = true; });
         }
+        else if (Current == Page.Gamma)
+            AddButton(g, u, txt, Gamma ? "Gamma-Korrektur ausschalten" : "Gamma-Korrektur einschalten",
+                      x + iw / 2 - (int)(170 * u), by, 340, false, ToggleGamma);
         else using (var c = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-            g.DrawString(HasSlider ? "← → fein   ·   Umschalt grob   ·   Esc beendet" : "Leertaste schaltet um   ·   Esc beendet", txt, Brushes.Gray,
+            g.DrawString("← → fein   ·   Umschalt grob   ·   Esc beendet", txt, Brushes.Gray,
                 new RectangleF(x, by, iw, 42 * u), c);
     }
 
@@ -1128,7 +1135,7 @@ class Wizard
             title = "Zusammenfassung";
             body = "Eingestellt:\n" +
                    "Spitze " + Nits(Peak) + "   ·   Vollbild " + Nits(Full) + "   ·   Schwarz " + Nits(Black) + "   ·   Sättigung " + SatPercent + " %\n" +
-                   "Desktop " + DesktopPercent + " % (" + Nits(DesktopNits) + ")   ·   Gamma-Korrektur " + (Gamma ? "ein" : "aus") + "\n\n" +
+                   "Desktop " + DesktopPercent + " % (" + Nits(DesktopNits) + ")   ·   Gamma-Korrektur " + (Gamma ? (GammaCode / 100.0).ToString("0.00", CultureInfo.GetCultureInfo("de-DE")) : "aus") + "\n\n" +
                    "Bisher von Windows gemeldet:\n" + reported + "\n\n" +
                    "„Speichern“ installiert ein Farbprofil und aktiviert es für diesen Bildschirm. " +
                    "Über dieses Programm lässt es sich jederzeit wieder entfernen.";
@@ -1221,10 +1228,11 @@ class MainForm : Form
     {
         DisplayInfo d = wiz.Display;
         double max = wiz.Peak, full = wiz.Full;
-        ProfileStore.Apply(d, wiz.Black, max, full, wiz.Sat, wiz.DesktopNits, wiz.Gamma);
+        ProfileStore.Apply(d, wiz.Black, max, full, wiz.Sat, wiz.DesktopNits, wiz.GammaTarget);
         // Ab jetzt wirkt das neue Profil auf dieses Fenster.
         wiz.OldSat = wiz.Sat;
         wiz.OldGammaWhite = wiz.Gamma ? wiz.DesktopNits : 0;
+        wiz.OldGamma = wiz.GammaCode / 100.0;
         DisplayInfo now = ProfileStore.WaitFor(d.Device, max, full);
         wiz.ResultOk = ProfileStore.Matches(now, max, full);
         string seen = now == null ? "nichts" : now.Max.ToString("0") + " nits Spitze, " + now.FullFrame.ToString("0") + " nits Vollbild";
@@ -1398,27 +1406,27 @@ static class Program
             using (Graphics g = Graphics.FromImage(bmp)) wiz.Draw(g);
             r.UploadUi(bmp);
             wiz.Gamma = false; r.Render(wiz); float[] plain = r.ReadNits();
-            wiz.Gamma = true; r.Render(wiz); float[] on = r.ReadNits();
-            wiz.OldGammaWhite = wiz.DesktopNits; r.Render(wiz); float[] undone = r.ReadNits();
-            double worst = 0;
-            foreach (int row in new int[] { 0, 1, 2 })
-                for (int x = w / 10 + 2; x < w * 9 / 10 - 2; x += 7)
-                    for (int k = 0; k < 3; k++)
-                    {
-                        int i = ((int)(h * (0.08 + 0.2 * (row + 0.7))) * w + x) * 3 + k;
-                        worst = Math.Max(worst, Math.Abs(undone[i] - plain[i]));
-                    }
-            log.AppendLine("Gamma-Umkehrung: größte Abweichung " + worst.ToString("0.#####", CultureInfo.InvariantCulture) + " nits");
-            // Shader und Profilkurve muessen bei Grau dasselbe ergeben.
-            double diff = 0;
-            for (int x = w / 10 + 2; x < w * 9 / 10 - 2; x += 7)
+            wiz.Gamma = true;
+            foreach (int code in new int[] { 180, 220, 260 })
             {
-                int i = ((int)(h * 0.22) * w + x) * 3;
-                diff = Math.Max(diff, Math.Abs(on[i] - Pq.ToNits(IccProfile.GammaCurve(Pq.FromNits(plain[i]), wiz.DesktopNits))));
+                wiz.GammaCode = code; wiz.OldGamma = code / 100.0;
+                wiz.OldGammaWhite = 0; r.Render(wiz); float[] on = r.ReadNits();
+                wiz.OldGammaWhite = wiz.DesktopNits; r.Render(wiz); float[] undone = r.ReadNits();
+                double worst = 0, diff = 0, effect = 0;
+                for (int row = 0; row < 3; row++)
+                    for (int x = w / 10 + 2; x < w * 9 / 10 - 2; x += 7)
+                        for (int k = 0; k < 3; k++)
+                        {
+                            int i = ((int)(h * (0.08 + 0.2 * (row + 0.7))) * w + x) * 3 + k;
+                            worst = Math.Max(worst, Math.Abs(undone[i] - plain[i]));
+                            effect = Math.Max(effect, Math.Abs(on[i] - plain[i]));
+                            // Shader und Profilkurve muessen bei Grau dasselbe ergeben.
+                            if (row < 2) diff = Math.Max(diff, Math.Abs(on[i] - Pq.ToNits(IccProfile.GammaCurve(Pq.FromNits(plain[i]), wiz.DesktopNits, code / 100.0))));
+                        }
+                log.AppendLine(string.Format(CultureInfo.InvariantCulture, "Gamma {0}: Wirkung {1:0.##}, Umkehrung ±{2:0.####}, Shader gegen Profilkurve ±{3:0.####} nits", code / 100.0, effect, worst, diff));
             }
-            log.AppendLine("Shader gegen Profilkurve: größte Abweichung " + diff.ToString("0.#####", CultureInfo.InvariantCulture) + " nits");
         }
-        byte[] icc = IccProfile.Build("Test", d.Prim, 0.01, 1000, 600, 1.3, 200, ProfileStore.Original(d));
+        byte[] icc = IccProfile.Build("Test", d.Prim, 0.01, 1000, 600, 1.3, 200, 2.2, ProfileStore.Original(d));
         File.WriteAllBytes(Path.Combine(dir, "test.icm"), icc);
         log.AppendLine("Sättigung zurückgelesen: " + IccProfile.ReadSaturation(icc));
         File.WriteAllText(Path.Combine(dir, "werte.txt"), log.ToString(), Encoding.UTF8);
@@ -1456,18 +1464,20 @@ static class Program
             if (ProfileStore.Matches(d, 1234, 567)) throw new Exception("Windows meldet bereits die Testwerte; so ist kein Test möglich.");
             bool scope = ProfileStore.UsesUserScope(d);
             double white = d.GetSdrWhite();
+            double testWhite = white > 400 ? white - 20 : white + 20; // Windows erlaubt 80 bis 480 nits
             float[] original = ProfileStore.Original(d);
             log.AppendLine("vorher:  " + Show(d) + " desktop " + white + " aktiv=" + name);
             try
             {
-                ProfileStore.Apply(d, 0.05, 1234, 567, 1.1, white + 20, true);
+                ProfileStore.Apply(d, 0.05, 1234, 567, 1.1, testWhite, 2.4);
                 DisplayInfo now = ProfileStore.WaitFor(d.Device, 1234, 567);
                 log.AppendLine("Profil:  " + Show(now) + " desktop " + d.GetSdrWhite());
                 check(ProfileStore.Matches(now, 1234, 567), "Windows übernimmt die Helligkeitswerte.");
-                check(Math.Abs(d.GetSdrWhite() - white - 20) < 0.5, "Windows übernimmt die Desktop-Helligkeit.");
+                check(Math.Abs(d.GetSdrWhite() - testWhite) < 0.5, "Windows übernimmt die Desktop-Helligkeit.");
                 byte[] back = ProfileStore.ActiveBytes(d);
                 check(back != null && Math.Abs(IccProfile.ReadSaturation(back) - 1.1) < 0.001
-                      && Math.Abs(IccProfile.ReadOriginal(back)[13] - white - 20) < 0.5, "Sättigung und Gamma stehen im aktiven Profil.");
+                      && Math.Abs(IccProfile.ReadOriginal(back)[13] - testWhite) < 0.5
+                      && Math.Abs(IccProfile.ReadOriginal(back)[14] - 2.4) < 0.001, "Sättigung und Gamma stehen im aktiven Profil.");
             }
             finally
             {

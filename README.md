@@ -12,7 +12,7 @@ In sechs Schritten mit eigenen Testbildern:
 3. Helligkeit im Vollbild
 4. Farbsättigung (optional, 80–150 %)
 5. Desktop-Helligkeit: derselbe Wert wie „Helligkeitsbalance für SDR-Inhalte“ in Windows
-6. Desktop-Gamma (optional, standardmäßig aus): Gamma 2,2 statt der sRGB-Kurve
+6. Desktop-Gamma (optional, standardmäßig aus): Gamma 1,8 bis 2,6 (Standard 2,2) statt der sRGB-Kurve
 
 Sättigung und Gamma wirken auf das ganze Bild, auch auf HDR-Spiele und HDR-Filme.
 Die Gamma-Korrektur gilt für die eingestellte Desktop-Helligkeit. Wird diese später in Windows geändert, über „Nur Desktop“ neu speichern.
